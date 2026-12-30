@@ -1,0 +1,19 @@
+# Add a computation module
+
+First decide whether the change is a text representation, a new model family or a graph operator.
+
+## Text features
+
+For another input representation, use the existing paths in `src/network.rs`. Extend the kind check, input shape and sparse feature extraction together. Choose a deterministic normalization, document it and test Unicode boundaries, empty input and repeated features. Keep old feature definitions stable so saved weights retain their meaning. Supply an English and Russian choice in the expert wizard and update the expert description in the inspector.
+
+## Models
+
+The current `Expert` stores a concrete `Network`. Before introducing another family, define its serialization discriminator and a versioned migration for format 1. Provide validated loading, independent training or an explicit inference-only contract, prediction, label order, state persistence and memory accounting. A classifier must return finite probabilities in label order with unit sum. Do not silently align incompatible classes or report a frozen model as trainable.
+
+Keep file dialogs and rendering outside model code. Run costly operations through the service layer. Define resource limits and a cancellation boundary that leaves the last completed update valid.
+
+## Graph nodes
+
+Add the node kind and its fields to `src/graph.rs`. Specify the input value type, output value type, fan-in, fan-out and inactive-branch behavior. Update draft validation, executable validation, evaluation and the execution trace in one patch. Add the node to `ui/builder.js`, including ports, editing controls, localized errors and connection checks.
+
+Add a numerical integration test using a hand-computable example. Include malformed shapes, incompatible inputs, serialization and unreachable or cyclic topology tests. Run [the standard checks](../CONTRIBUTING.md). If a new template is involved, regenerate and review the shared fixture.

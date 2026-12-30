@@ -1,0 +1,15 @@
+cff-version: 1.2.0
+message: "Please cite this software when reporting experiments performed with HREN Studio. The license field describes the public GPLv3 option. For a separate commercial license, contact me@olegfed.ru."
+title: "HREN Studio"
+type: software
+authors:
+  - name: "HREN Studio"
+    email: "me@olegfed.ru"
+license: GPL-3.0-only
+version: 0.1.0
+abstract: "A Rust desktop application for training local neural text classifiers and composing executable expert graphs."
+keywords:
+  - neural networks
+  - text classification
+  - ensemble learning
+  - visual programming

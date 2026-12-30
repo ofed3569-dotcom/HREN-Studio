@@ -1,0 +1,321 @@
+{
+  "single": {
+    "nodes": [
+      {
+        "id": 1,
+        "kind": "input",
+        "x": 0,
+        "y": 0
+      },
+      {
+        "id": 2,
+        "kind": "expert",
+        "x": 240,
+        "y": 0,
+        "expert": 1
+      },
+      {
+        "id": 3,
+        "kind": "output",
+        "x": 480,
+        "y": 0
+      }
+    ],
+    "edges": [
+      {
+        "from": 1,
+        "to": 2
+      },
+      {
+        "from": 2,
+        "to": 3
+      }
+    ]
+  },
+  "sequential": {
+    "nodes": [
+      {
+        "id": 1,
+        "kind": "input",
+        "x": 0,
+        "y": 0
+      },
+      {
+        "id": 2,
+        "kind": "expert",
+        "x": 240,
+        "y": 0,
+        "expert": 1
+      },
+      {
+        "id": 3,
+        "kind": "expert",
+        "x": 480,
+        "y": 0,
+        "expert": 2
+      },
+      {
+        "id": 4,
+        "kind": "expert",
+        "x": 720,
+        "y": 0,
+        "expert": 3
+      },
+      {
+        "id": 5,
+        "kind": "output",
+        "x": 960,
+        "y": 0
+      }
+    ],
+    "edges": [
+      {
+        "from": 1,
+        "to": 2
+      },
+      {
+        "from": 2,
+        "to": 3
+      },
+      {
+        "from": 3,
+        "to": 4
+      },
+      {
+        "from": 4,
+        "to": 5
+      }
+    ]
+  },
+  "parallel": {
+    "nodes": [
+      {
+        "id": 1,
+        "kind": "input",
+        "x": 0,
+        "y": 145
+      },
+      {
+        "id": 2,
+        "kind": "expert",
+        "x": 240,
+        "y": 0,
+        "expert": 1
+      },
+      {
+        "id": 3,
+        "kind": "expert",
+        "x": 240,
+        "y": 145,
+        "expert": 2
+      },
+      {
+        "id": 4,
+        "kind": "expert",
+        "x": 240,
+        "y": 290,
+        "expert": 3
+      },
+      {
+        "id": 5,
+        "kind": "aggregate",
+        "x": 480,
+        "y": 145,
+        "mode": "mean"
+      },
+      {
+        "id": 6,
+        "kind": "output",
+        "x": 720,
+        "y": 145
+      }
+    ],
+    "edges": [
+      {
+        "from": 1,
+        "to": 2
+      },
+      {
+        "from": 1,
+        "to": 3
+      },
+      {
+        "from": 1,
+        "to": 4
+      },
+      {
+        "from": 2,
+        "to": 5
+      },
+      {
+        "from": 3,
+        "to": 5
+      },
+      {
+        "from": 4,
+        "to": 5
+      },
+      {
+        "from": 5,
+        "to": 6
+      }
+    ]
+  },
+  "routed": {
+    "nodes": [
+      {
+        "id": 1,
+        "kind": "input",
+        "x": 0,
+        "y": 72.5
+      },
+      {
+        "id": 2,
+        "kind": "router",
+        "x": 240,
+        "y": 72.5,
+        "keyword": "urgent"
+      },
+      {
+        "id": 3,
+        "kind": "expert",
+        "x": 480,
+        "y": 0,
+        "expert": 1
+      },
+      {
+        "id": 4,
+        "kind": "expert",
+        "x": 480,
+        "y": 145,
+        "expert": 2
+      },
+      {
+        "id": 5,
+        "kind": "aggregate",
+        "x": 720,
+        "y": 72.5,
+        "mode": "mean"
+      },
+      {
+        "id": 6,
+        "kind": "output",
+        "x": 960,
+        "y": 72.5
+      }
+    ],
+    "edges": [
+      {
+        "from": 1,
+        "to": 2
+      },
+      {
+        "from": 2,
+        "to": 3,
+        "port": 0
+      },
+      {
+        "from": 2,
+        "to": 4,
+        "port": 1
+      },
+      {
+        "from": 3,
+        "to": 5
+      },
+      {
+        "from": 4,
+        "to": 5
+      },
+      {
+        "from": 5,
+        "to": 6
+      }
+    ]
+  },
+  "hierarchical": {
+    "nodes": [
+      {
+        "id": 1,
+        "kind": "input",
+        "x": 0,
+        "y": 145
+      },
+      {
+        "id": 2,
+        "kind": "expert",
+        "x": 240,
+        "y": 0,
+        "expert": 1
+      },
+      {
+        "id": 3,
+        "kind": "expert",
+        "x": 240,
+        "y": 145,
+        "expert": 2
+      },
+      {
+        "id": 4,
+        "kind": "expert",
+        "x": 240,
+        "y": 290,
+        "expert": 3
+      },
+      {
+        "id": 5,
+        "kind": "aggregate",
+        "x": 480,
+        "y": 72.5,
+        "mode": "mean"
+      },
+      {
+        "id": 6,
+        "kind": "aggregate",
+        "x": 720,
+        "y": 145,
+        "mode": "mean"
+      },
+      {
+        "id": 7,
+        "kind": "output",
+        "x": 960,
+        "y": 145
+      }
+    ],
+    "edges": [
+      {
+        "from": 1,
+        "to": 2
+      },
+      {
+        "from": 1,
+        "to": 3
+      },
+      {
+        "from": 1,
+        "to": 4
+      },
+      {
+        "from": 2,
+        "to": 5
+      },
+      {
+        "from": 3,
+        "to": 5
+      },
+      {
+        "from": 5,
+        "to": 6
+      },
+      {
+        "from": 4,
+        "to": 6
+      },
+      {
+        "from": 6,
+        "to": 7
+      }
+    ]
+  }
+}

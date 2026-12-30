@@ -1,0 +1,962 @@
+// Copyright (c) 2026 me@olegfed.ru
+// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-HREN-Commercial
+
+use anyhow::{Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::mem::size_of;
+
+const FORMAT_VERSION: u32 = 1;
+const BINS: usize = 256;
+const HIDDEN: usize = 32;
+const MAX_LABELS: usize = 64;
+const MAX_ROWS: usize = 20_000;
+const MAX_TEXT: usize = 16 * 1024;
+const MAX_LABEL: usize = 128;
+const MAX_DATA: usize = 16 * 1024 * 1024;
+const MAX_CSV: usize = 36 * 1024 * 1024;
+const MAX_EPOCHS: usize = 1_000;
+pub(crate) const MAX_TOTAL_EPOCHS: usize = 100_000;
+const MAX_BATCH: usize = 1_024;
+const MAX_WEIGHT: f32 = 10_000.0;
+const MAX_MOMENT: f32 = 1.0e12;
+const BETA1: f32 = 0.9;
+const BETA2: f32 = 0.999;
+const EPSILON: f32 = 1.0e-8;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Sample {
+    pub text: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Config {
+    pub epochs: usize,
+    pub batch: usize,
+    pub rate: f32,
+    pub optimizer: String,
+    pub accumulation: usize,
+    pub checkpoint: usize,
+}
+
+impl Config {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            (1..=MAX_EPOCHS).contains(&self.epochs),
+            "Epochs must be between 1 and {MAX_EPOCHS}"
+        );
+        ensure!(
+            (1..=MAX_BATCH).contains(&self.batch),
+            "Batch size must be between 1 and {MAX_BATCH}"
+        );
+        ensure!(
+            (1..=MAX_BATCH).contains(&self.accumulation),
+            "Accumulation must be between 1 and {MAX_BATCH}"
+        );
+        ensure!(
+            self.rate.is_finite() && self.rate > 0.0 && self.rate <= 1.0,
+            "Learning rate must be greater than 0 and at most 1"
+        );
+        ensure!(
+            matches!(self.optimizer.as_str(), "adam" | "sgd"),
+            "Optimizer must be adam or sgd"
+        );
+        ensure!(
+            self.checkpoint <= MAX_EPOCHS,
+            "Checkpoint interval must be between 0 and {MAX_EPOCHS}"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Network {
+    pub labels: Vec<String>,
+    pub kind: String,
+    pub epochs: usize,
+    pub loss: Option<f32>,
+    version: u32,
+    weights: Vec<f32>,
+    first_moment: Vec<f32>,
+    second_moment: Vec<f32>,
+    adam_steps: u64,
+    rng_state: u64,
+}
+
+// Contiguous parameter blocks make the sparse input projection and backpropagation simple.
+struct Layout {
+    hidden_bias: usize,
+    output_weights: usize,
+    output_bias: usize,
+    params: usize,
+}
+
+impl Layout {
+    fn new(input: usize, classes: usize) -> Self {
+        let hidden_bias = input * HIDDEN;
+        let output_weights = hidden_bias + HIDDEN;
+        let output_bias = output_weights + classes * HIDDEN;
+        Self {
+            hidden_bias,
+            output_weights,
+            output_bias,
+            params: output_bias + classes,
+        }
+    }
+}
+
+fn input_size(kind: &str) -> Result<usize> {
+    match kind {
+        "word" | "char" => Ok(BINS),
+        "hybrid" => Ok(2 * BINS),
+        _ => bail!("Feature kind must be word, char or hybrid"),
+    }
+}
+
+fn validate_label(label: &str) -> Result<()> {
+    ensure!(
+        label.len() <= MAX_LABEL,
+        "Label exceeds {MAX_LABEL} UTF-8 bytes"
+    );
+    ensure!(!label.trim().is_empty(), "Label is empty");
+    ensure!(
+        !label.chars().any(char::is_control),
+        "Label contains a control character"
+    );
+    Ok(())
+}
+
+fn validate_dataset(samples: &[Sample]) -> Result<BTreeSet<&str>> {
+    ensure!(!samples.is_empty(), "Dataset is empty");
+    ensure!(
+        samples.len() <= MAX_ROWS,
+        "Dataset exceeds {MAX_ROWS} samples"
+    );
+    let mut labels = BTreeSet::new();
+    let mut bytes = 0;
+    for (i, sample) in samples.iter().enumerate() {
+        validate_sample(sample, i + 1, &mut bytes)?;
+        labels.insert(sample.label.as_str());
+        ensure!(
+            labels.len() <= MAX_LABELS,
+            "Dataset exceeds {MAX_LABELS} distinct labels"
+        );
+    }
+    Ok(labels)
+}
+
+fn validate_sample(sample: &Sample, row: usize, bytes: &mut usize) -> Result<()> {
+    ensure!(
+        sample.text.len() <= MAX_TEXT,
+        "Sample {row} exceeds {MAX_TEXT} UTF-8 bytes of text"
+    );
+    ensure!(
+        !sample.text.trim().is_empty(),
+        "Sample {row} has empty text"
+    );
+    validate_label(&sample.label).map_err(|error| anyhow::anyhow!("Sample {row}: {error}"))?;
+    *bytes += sample.text.len() + sample.label.len();
+    ensure!(
+        *bytes <= MAX_DATA,
+        "Dataset exceeds {MAX_DATA} bytes of text and labels"
+    );
+    Ok(())
+}
+
+// SplitMix64 is specified here so initialization and epoch order survive serialization.
+fn random(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e3779b97f4a7c15);
+    let mut value = *state;
+    value = (value ^ (value >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94d049bb133111eb);
+    value ^ (value >> 31)
+}
+
+fn uniform_weight(state: &mut u64, bound: f32) -> f32 {
+    let unit = (random(state) >> 40) as f32 / 16_777_216.0;
+    (2.0 * unit - 1.0) * bound
+}
+
+fn feature_bin(chars: &[char]) -> usize {
+    // FNV-1a on little-endian Unicode scalar values, independent of platform and locale.
+    let mut hash = 0xcbf29ce484222325u64;
+    for &ch in chars {
+        for byte in (ch as u32).to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    // Fold the high bits into the low bits before reducing to a power of two.
+    ((hash ^ (hash >> 32) ^ (hash >> 16)) % BINS as u64) as usize
+}
+
+fn count_word(word: &[char], use_words: bool, use_chars: bool, counts: &mut [f32]) {
+    if word.is_empty() {
+        return;
+    }
+    if use_words {
+        counts[feature_bin(word)] += 1.0;
+    }
+    if use_chars {
+        let offset = if use_words { BINS } else { 0 };
+        let mut bounded = Vec::with_capacity(word.len() + 2);
+        bounded.push('^');
+        bounded.extend_from_slice(word);
+        bounded.push('$');
+        for width in 2..=4 {
+            for gram in bounded.windows(width) {
+                counts[offset + feature_bin(gram)] += 1.0;
+            }
+        }
+    }
+}
+
+fn features(kind: &str, text: &str) -> Vec<(usize, f32)> {
+    let use_words = kind != "char";
+    let use_chars = kind != "word";
+    let mut counts = [0.0; 2 * BINS];
+    let mut word = Vec::new();
+    for ch in text.chars() {
+        if ch.is_alphanumeric() {
+            word.extend(ch.to_lowercase());
+        } else {
+            count_word(&word, use_words, use_chars, &mut counts);
+            word.clear();
+        }
+    }
+    count_word(&word, use_words, use_chars, &mut counts);
+
+    let channels = if use_words && use_chars { 2 } else { 1 };
+    let mut result = Vec::new();
+    for channel in 0..channels {
+        let offset = channel * BINS;
+        let bins = &counts[offset..offset + BINS];
+        let squared_norm: f32 = bins.iter().map(|value| value * value).sum();
+        if squared_norm > 0.0 {
+            let scale = (squared_norm * channels as f32).sqrt().recip();
+            for (index, &value) in bins.iter().enumerate() {
+                if value != 0.0 {
+                    result.push((offset + index, value * scale));
+                }
+            }
+        }
+    }
+    result
+}
+
+struct Forward {
+    hidden: [f32; HIDDEN],
+    scores: [f32; MAX_LABELS],
+    probabilities: [f32; MAX_LABELS],
+    max_score: f32,
+    log_sum: f32,
+}
+
+fn softmax(scores: &[f32], probabilities: &mut [f32]) -> (f32, f32) {
+    let max_score = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let mut sum = 0.0;
+    for (&score, probability) in scores.iter().zip(probabilities.iter_mut()) {
+        *probability = (score - max_score).exp();
+        sum += *probability;
+    }
+    for probability in probabilities {
+        *probability /= sum;
+    }
+    (max_score, sum.ln())
+}
+
+impl Network {
+    pub fn new(kind: &str, samples: &[Sample], seed: u64) -> Result<Self> {
+        let input = input_size(kind)?;
+        let labels: Vec<String> = validate_dataset(samples)?
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        ensure!(
+            labels.len() >= 2,
+            "Training requires at least two distinct labels"
+        );
+        let classes = labels.len();
+        let layout = Layout::new(input, classes);
+        let mut weights = vec![0.0; layout.params];
+        let mut rng_state = seed;
+        let input_bound = (6.0 / (input + HIDDEN) as f32).sqrt();
+        let output_bound = (6.0 / (HIDDEN + classes) as f32).sqrt();
+        for weight in &mut weights[..layout.hidden_bias] {
+            *weight = uniform_weight(&mut rng_state, input_bound);
+        }
+        for weight in &mut weights[layout.output_weights..layout.output_bias] {
+            *weight = uniform_weight(&mut rng_state, output_bound);
+        }
+        Ok(Self {
+            labels,
+            kind: kind.to_owned(),
+            epochs: 0,
+            loss: None,
+            version: FORMAT_VERSION,
+            weights,
+            first_moment: vec![0.0; layout.params],
+            second_moment: vec![0.0; layout.params],
+            adam_steps: 0,
+            rng_state,
+        })
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.version == FORMAT_VERSION,
+            "Unsupported network format version"
+        );
+        let input = input_size(&self.kind)?;
+        ensure!(
+            (2..=MAX_LABELS).contains(&self.labels.len()),
+            "Model must have between 2 and {MAX_LABELS} labels"
+        );
+        for label in &self.labels {
+            validate_label(label)?;
+        }
+        ensure!(
+            self.labels.windows(2).all(|pair| pair[0] < pair[1]),
+            "Model labels must be sorted and unique"
+        );
+        let params = Layout::new(input, self.labels.len()).params;
+        ensure!(
+            self.weights.len() == params
+                && self.first_moment.len() == params
+                && self.second_moment.len() == params,
+            "Model parameter or optimizer array has an invalid length"
+        );
+        ensure!(
+            self.weights
+                .iter()
+                .all(|weight| weight.is_finite() && weight.abs() <= MAX_WEIGHT),
+            "Model contains an invalid weight or bias"
+        );
+        ensure!(
+            self.first_moment
+                .iter()
+                .all(|moment| moment.is_finite() && moment.abs() <= MAX_MOMENT),
+            "Model contains an invalid Adam first moment"
+        );
+        ensure!(
+            self.second_moment
+                .iter()
+                .all(|moment| moment.is_finite() && *moment >= 0.0 && *moment <= MAX_MOMENT),
+            "Model contains an invalid Adam second moment"
+        );
+        ensure!(
+            self.epochs <= MAX_TOTAL_EPOCHS,
+            "Model exceeds the total epoch limit"
+        );
+        match (self.epochs, self.loss) {
+            (0, None) => {}
+            (1.., Some(loss)) if loss.is_finite() && loss >= 0.0 => {}
+            _ => bail!("Model epoch count and loss are inconsistent"),
+        }
+        ensure!(
+            self.adam_steps <= self.epochs as u64 * MAX_ROWS as u64,
+            "Model Adam step count exceeds the supported range"
+        );
+        if self.adam_steps == 0 {
+            ensure!(
+                self.first_moment
+                    .iter()
+                    .chain(&self.second_moment)
+                    .all(|moment| *moment == 0.0),
+                "Model Adam moments are inconsistent with its step count"
+            );
+        }
+        Ok(())
+    }
+
+    pub fn validate_samples(&self, samples: &[Sample]) -> Result<()> {
+        self.validate()?;
+        for label in validate_dataset(samples)? {
+            ensure!(
+                self.labels
+                    .binary_search_by(|known| known.as_str().cmp(label))
+                    .is_ok(),
+                "Unknown label in training data: {label}"
+            );
+        }
+        Ok(())
+    }
+
+    pub fn train_epoch(&mut self, samples: &[Sample], cfg: &Config) -> Result<f32> {
+        self.validate_samples(samples)?;
+        cfg.validate()?;
+        ensure!(
+            self.epochs < MAX_TOTAL_EPOCHS,
+            "Model has reached the total epoch limit"
+        );
+        // Commit the epoch only after all calculations and model validation succeed.
+        let mut candidate = self.clone();
+        let loss = candidate.run_epoch(samples, cfg)?;
+        candidate.epochs += 1;
+        candidate.loss = Some(loss);
+        candidate.validate()?;
+        *self = candidate;
+        Ok(loss)
+    }
+
+    fn run_epoch(&mut self, samples: &[Sample], cfg: &Config) -> Result<f32> {
+        let layout = Layout::new(input_size(&self.kind)?, self.labels.len());
+        let mut order: Vec<usize> = (0..samples.len()).collect();
+        for i in (1..order.len()).rev() {
+            let j = (random(&mut self.rng_state) % ((i + 1) as u64)) as usize;
+            order.swap(i, j);
+        }
+        let group_size = cfg.batch * cfg.accumulation;
+        let mut gradient = vec![0.0; layout.params];
+        let mut total_loss = 0.0f64;
+        for group in order.chunks(group_size) {
+            gradient.fill(0.0);
+            for &index in group {
+                let sample = &samples[index];
+                let target = self.labels.binary_search(&sample.label).map_err(|_| {
+                    anyhow::anyhow!("Unknown label in training data: {}", sample.label)
+                })?;
+                let input = features(&self.kind, &sample.text);
+                let forward = self.forward(&layout, &input);
+                total_loss += f64::from(self.accumulate_gradient(
+                    &layout,
+                    &input,
+                    target,
+                    &forward,
+                    &mut gradient,
+                ));
+            }
+            self.apply_gradient(&gradient, group.len(), cfg)?;
+        }
+        Ok((total_loss / samples.len() as f64) as f32)
+    }
+
+    fn forward(&self, layout: &Layout, input: &[(usize, f32)]) -> Forward {
+        let mut hidden = [0.0; HIDDEN];
+        hidden.copy_from_slice(&self.weights[layout.hidden_bias..layout.output_weights]);
+        for &(index, value) in input {
+            let start = index * HIDDEN;
+            for (unit, &weight) in hidden.iter_mut().zip(&self.weights[start..start + HIDDEN]) {
+                *unit += value * weight;
+            }
+        }
+        for unit in &mut hidden {
+            *unit = unit.tanh();
+        }
+        let classes = self.labels.len();
+        let mut scores = [0.0; MAX_LABELS];
+        for (class, score) in scores[..classes].iter_mut().enumerate() {
+            *score = self.weights[layout.output_bias + class];
+            let start = layout.output_weights + class * HIDDEN;
+            for (&unit, &weight) in hidden.iter().zip(&self.weights[start..start + HIDDEN]) {
+                *score += unit * weight;
+            }
+        }
+        let mut probabilities = [0.0; MAX_LABELS];
+        let (max_score, log_sum) = softmax(&scores[..classes], &mut probabilities[..classes]);
+        Forward {
+            hidden,
+            scores,
+            probabilities,
+            max_score,
+            log_sum,
+        }
+    }
+
+    fn accumulate_gradient(
+        &self,
+        layout: &Layout,
+        input: &[(usize, f32)],
+        target: usize,
+        forward: &Forward,
+        gradient: &mut [f32],
+    ) -> f32 {
+        let mut hidden_delta = [0.0; HIDDEN];
+        for class in 0..self.labels.len() {
+            let delta = forward.probabilities[class] - if class == target { 1.0 } else { 0.0 };
+            gradient[layout.output_bias + class] += delta;
+            let start = layout.output_weights + class * HIDDEN;
+            for (h, hidden_delta) in hidden_delta.iter_mut().enumerate() {
+                gradient[start + h] += delta * forward.hidden[h];
+                *hidden_delta += delta * self.weights[start + h];
+            }
+        }
+        for (h, delta) in hidden_delta.iter_mut().enumerate() {
+            *delta *= 1.0 - forward.hidden[h] * forward.hidden[h];
+            gradient[layout.hidden_bias + h] += *delta;
+        }
+        for &(index, value) in input {
+            let start = index * HIDDEN;
+            for (h, &delta) in hidden_delta.iter().enumerate() {
+                gradient[start + h] += value * delta;
+            }
+        }
+        // Cross-entropy from logits remains finite when the target probability underflows.
+        forward.max_score - forward.scores[target] + forward.log_sum
+    }
+
+    fn apply_gradient(&mut self, gradient: &[f32], count: usize, cfg: &Config) -> Result<()> {
+        let scale = 1.0 / count as f32;
+        if cfg.optimizer == "sgd" {
+            for (weight, &grad) in self.weights.iter_mut().zip(gradient) {
+                *weight -= cfg.rate * (grad * scale);
+                ensure!(
+                    weight.abs() <= MAX_WEIGHT,
+                    "Training produced an out-of-range parameter"
+                );
+            }
+            return Ok(());
+        }
+        self.adam_steps += 1;
+        let step = self.adam_steps as f64;
+        let correction1 = (1.0 - f64::from(BETA1).powf(step)) as f32;
+        let correction2 = (1.0 - f64::from(BETA2).powf(step)) as f32;
+        for (i, &grad) in gradient.iter().enumerate() {
+            let grad = grad * scale;
+            self.first_moment[i] = BETA1 * self.first_moment[i] + (1.0 - BETA1) * grad;
+            self.second_moment[i] = BETA2 * self.second_moment[i] + (1.0 - BETA2) * grad * grad;
+            let mean = self.first_moment[i] / correction1;
+            let variance = self.second_moment[i] / correction2;
+            self.weights[i] -= cfg.rate * mean / (variance.sqrt() + EPSILON);
+            ensure!(
+                self.weights[i].abs() <= MAX_WEIGHT,
+                "Training produced an out-of-range parameter"
+            );
+        }
+        Ok(())
+    }
+
+    pub fn predict(&self, text: &str) -> Result<Vec<f32>> {
+        self.validate()?;
+        ensure!(
+            text.len() <= MAX_TEXT,
+            "Input exceeds {MAX_TEXT} UTF-8 bytes"
+        );
+        let layout = Layout::new(input_size(&self.kind)?, self.labels.len());
+        let input = features(&self.kind, text);
+        let forward = self.forward(&layout, &input);
+        Ok(forward.probabilities[..self.labels.len()].to_vec())
+    }
+
+    pub fn params(&self) -> usize {
+        self.weights.len()
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.weights
+            .len()
+            .saturating_add(self.first_moment.len())
+            .saturating_add(self.second_moment.len())
+            .saturating_mul(size_of::<f32>())
+    }
+}
+
+fn csv_delimiter(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    row: usize,
+) -> Result<Option<char>> {
+    match chars.next() {
+        Some(',') => Ok(Some(',')),
+        Some('\n') => Ok(Some('\n')),
+        Some('\r') => {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            Ok(Some('\n'))
+        }
+        None => Ok(None),
+        _ => bail!("CSV record {row} has text after a closing quote"),
+    }
+}
+
+fn csv_field(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    row: usize,
+    limit: usize,
+) -> Result<(String, Option<char>)> {
+    let quoted = chars.peek() == Some(&'"');
+    let mut field = String::new();
+    if quoted {
+        chars.next();
+    }
+    loop {
+        let ch = match chars.peek().copied() {
+            Some(ch) => ch,
+            None if quoted => bail!("CSV record {row} has an unterminated quoted field"),
+            None => break,
+        };
+        if quoted && ch == '"' {
+            chars.next();
+            if chars.peek() == Some(&'"') {
+                chars.next();
+                field.push('"');
+            } else {
+                break;
+            }
+        } else if !quoted && matches!(ch, ',' | '\r' | '\n') {
+            break;
+        } else {
+            ensure!(
+                quoted || ch != '"',
+                "CSV record {row} has an unexpected quote"
+            );
+            field.push(ch);
+            chars.next();
+        }
+        ensure!(
+            field.len() <= limit,
+            "CSV record {row} contains a field exceeding {limit} UTF-8 bytes"
+        );
+    }
+    Ok((field, csv_delimiter(chars, row)?))
+}
+
+fn csv_record(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    row: usize,
+) -> Result<(String, String)> {
+    let (text, separator) = csv_field(chars, row, MAX_TEXT)?;
+    ensure!(
+        separator == Some(','),
+        "CSV record {row} must have two fields"
+    );
+    let (label, end) = csv_field(chars, row, MAX_LABEL)?;
+    ensure!(end != Some(','), "CSV record {row} must have two fields");
+    Ok((text, label))
+}
+
+pub fn parse_csv(text: &str) -> Result<Vec<Sample>> {
+    ensure!(text.len() <= MAX_CSV, "CSV exceeds {MAX_CSV} UTF-8 bytes");
+    let mut chars = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .chars()
+        .peekable();
+    let (text_header, label_header) = csv_record(&mut chars, 1)?;
+    ensure!(
+        text_header == "text" && label_header == "label",
+        "CSV header must be text,label"
+    );
+    let mut samples = Vec::new();
+    let mut bytes = 0;
+    let mut labels = BTreeSet::new();
+    while chars.peek().is_some() {
+        ensure!(
+            samples.len() < MAX_ROWS,
+            "Dataset exceeds {MAX_ROWS} samples"
+        );
+        let (text, label) = csv_record(&mut chars, samples.len() + 2)?;
+        let sample = Sample { text, label };
+        validate_sample(&sample, samples.len() + 1, &mut bytes)?;
+        labels.insert(sample.label.clone());
+        ensure!(
+            labels.len() <= MAX_LABELS,
+            "Dataset exceeds {MAX_LABELS} distinct labels"
+        );
+        samples.push(sample);
+    }
+    ensure!(!samples.is_empty(), "Dataset is empty");
+    Ok(samples)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dataset() -> Vec<Sample> {
+        [
+            ("red яблоко", "fruit"),
+            ("green яблоко", "fruit"),
+            ("sweet apple", "fruit"),
+            ("red apple", "fruit"),
+            ("blue поезд", "transport"),
+            ("fast поезд", "transport"),
+            ("blue train", "transport"),
+            ("fast train", "transport"),
+        ]
+        .into_iter()
+        .map(|(text, label)| Sample {
+            text: text.into(),
+            label: label.into(),
+        })
+        .collect()
+    }
+
+    fn config(optimizer: &str) -> Config {
+        Config {
+            epochs: 20,
+            batch: 2,
+            rate: 0.01,
+            optimizer: optimizer.into(),
+            accumulation: 1,
+            checkpoint: 0,
+        }
+    }
+
+    #[test]
+    fn parses_quoted_utf8_csv() {
+        let samples = parse_csv(
+            "\u{feff}text,label\r\n\"one, two\r\n\"\"three\"\"\",\"a,b\"\r\nяблоко,fruit\n",
+        )
+        .unwrap();
+        assert_eq!(samples[0].text, "one, two\r\n\"three\"");
+        assert_eq!(samples[0].label, "a,b");
+        assert_eq!(samples[1].text, "яблоко");
+        for malformed in [
+            "text,label",
+            "label,text\na,b",
+            "text,label\na",
+            "text,label\na,b,c",
+            "text,label\na,\"b",
+            "text,label\na,\"b\"c",
+            "text,label\na\"b,c",
+            "text,label\n,b",
+        ] {
+            assert!(parse_csv(malformed).is_err(), "{malformed:?}");
+        }
+    }
+
+    #[test]
+    fn deterministic_unicode_features() {
+        for kind in ["word", "char", "hybrid"] {
+            let upper = features(kind, "HELLO ПРИВЕТ");
+            assert_eq!(upper, features(kind, "hello привет"));
+            assert_ne!(upper, features(kind, "apple яблоко"));
+            assert!(upper.windows(2).all(|pair| pair[0].0 < pair[1].0));
+            let norm: f32 = upper.iter().map(|(_, value)| value * value).sum();
+            assert!((norm - 1.0).abs() < 1.0e-6);
+        }
+        assert!(features("hybrid", "").is_empty());
+        assert!(!features("char", "я").is_empty());
+    }
+
+    #[test]
+    fn softmax_and_loss_are_stable() {
+        let mut probabilities = [0.0; 3];
+        let (max, log_sum) = softmax(&[1000.0, 1001.0, -1000.0], &mut probabilities);
+        let expected = 1.0 / (1.0 + (-1.0f64).exp());
+        assert!((f64::from(probabilities[1]) - expected).abs() < 1.0e-7);
+        assert!((probabilities.iter().sum::<f32>() - 1.0).abs() < 2.0e-7);
+        assert_eq!(probabilities[2], 0.0);
+        assert!((f64::from(max - (-1000.0) + log_sum) - (2001.0 - expected.ln())).abs() < 2.0e-4);
+    }
+
+    // Independent scalar loss calculation in f64 for a centered finite difference.
+    fn reference_loss(weights: &[f64], input: &[(usize, f32)], target: usize) -> f64 {
+        let hidden: Vec<f64> = (0..32)
+            .map(|h| {
+                let sum: f64 = input
+                    .iter()
+                    .map(|&(i, x)| weights[i * 32 + h] * f64::from(x))
+                    .sum();
+                (sum + weights[256 * 32 + h]).tanh()
+            })
+            .collect();
+        let scores: Vec<f64> = (0..2)
+            .map(|c| {
+                let sum: f64 = (0..32)
+                    .map(|h| weights[256 * 32 + 32 + c * 32 + h] * hidden[h])
+                    .sum();
+                sum + weights[256 * 32 + 32 + 64 + c]
+            })
+            .collect();
+        scores.iter().map(|score| score.exp()).sum::<f64>().ln() - scores[target]
+    }
+
+    #[test]
+    fn gradient_matches_finite_difference() {
+        let model = Network::new("word", &dataset(), 11).unwrap();
+        let layout = Layout::new(256, 2);
+        let input = features("word", "red apple");
+        let forward = model.forward(&layout, &input);
+        let mut gradient = vec![0.0; layout.params];
+        let loss = model.accumulate_gradient(&layout, &input, 0, &forward, &mut gradient);
+        let mut weights: Vec<f64> = model
+            .weights
+            .iter()
+            .map(|&weight| f64::from(weight))
+            .collect();
+        assert!((f64::from(loss) - reference_loss(&weights, &input, 0)).abs() < 1.0e-6);
+        let step = 1.0e-5;
+        for index in [
+            input[0].0 * 32 + 3,
+            input[0].0 * 32 + 7,
+            layout.hidden_bias + 3,
+            layout.output_weights + 5,
+            layout.output_bias + 1,
+        ] {
+            weights[index] += step;
+            let plus = reference_loss(&weights, &input, 0);
+            weights[index] -= 2.0 * step;
+            let minus = reference_loss(&weights, &input, 0);
+            weights[index] += step;
+            let numerical = (plus - minus) / (2.0 * step);
+            assert!(
+                (f64::from(gradient[index]) - numerical).abs() < 2.0e-6,
+                "gradient parameter {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn adam_update_matches_scalar_calculation() {
+        let mut model = Network::new("word", &dataset(), 2).unwrap();
+        let initial_weight = model.weights[0];
+        let mut gradient = vec![0.0; model.params()];
+        gradient[0] = 4.0;
+        let cfg = config("adam");
+        model.apply_gradient(&gradient, 2, &cfg).unwrap();
+        assert!((model.weights[0] - (initial_weight - cfg.rate)).abs() < 1.0e-7);
+        gradient[0] = -2.0;
+        model.apply_gradient(&gradient, 2, &cfg).unwrap();
+        let b1 = f64::from(BETA1);
+        let b2 = f64::from(BETA2);
+        let mean = (b1 * (1.0 - b1) * 2.0 - (1.0 - b1)) / (1.0 - b1 * b1);
+        let variance = (b2 * (1.0 - b2) * 4.0 + (1.0 - b2)) / (1.0 - b2 * b2);
+        let expected = f64::from(initial_weight - cfg.rate)
+            - f64::from(cfg.rate) * mean / (variance.sqrt() + f64::from(EPSILON));
+        assert!((f64::from(model.weights[0]) - expected).abs() < 1.0e-7);
+        assert_eq!(model.adam_steps, 2);
+    }
+
+    #[test]
+    fn learns_and_resumes_exactly() {
+        let samples = dataset();
+        for kind in ["word", "char", "hybrid"] {
+            let mut original = Network::new(kind, &samples, 123).unwrap();
+            let cfg = config("adam");
+            let first_loss = original.train_epoch(&samples, &cfg).unwrap();
+            for _ in 0..4 {
+                original.train_epoch(&samples, &cfg).unwrap();
+            }
+            let json = serde_json::to_string(&original).unwrap();
+            let mut resumed: Network = serde_json::from_str(&json).unwrap();
+            resumed.validate().unwrap();
+            for _ in 0..14 {
+                original.train_epoch(&samples, &cfg).unwrap();
+                resumed.train_epoch(&samples, &cfg).unwrap();
+            }
+            assert_eq!(
+                serde_json::to_string(&original).unwrap(),
+                serde_json::to_string(&resumed).unwrap()
+            );
+            assert!(original.loss.unwrap() < first_loss * 0.5);
+            for sample in &samples {
+                let probabilities = original.predict(&sample.text).unwrap();
+                let correct = original.labels.binary_search(&sample.label).unwrap();
+                assert!(probabilities[correct] > 0.5);
+            }
+        }
+    }
+
+    #[test]
+    fn accumulation_matches_larger_batch_including_remainder() {
+        let samples = dataset();
+        for optimizer in ["adam", "sgd"] {
+            let mut accumulated = Network::new("hybrid", &samples, 7).unwrap();
+            let mut direct = accumulated.clone();
+            let mut cfg = config(optimizer);
+            cfg.batch = 3;
+            cfg.accumulation = 2;
+            accumulated.train_epoch(&samples, &cfg).unwrap();
+            cfg.batch = 6;
+            cfg.accumulation = 1;
+            direct.train_epoch(&samples, &cfg).unwrap();
+            assert_eq!(
+                serde_json::to_string(&accumulated).unwrap(),
+                serde_json::to_string(&direct).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn sgd_updates_mean_gradient_and_learns() {
+        let samples = dataset();
+        let mut model = Network::new("hybrid", &samples, 7).unwrap();
+        let mut cfg = config("sgd");
+        cfg.rate = 0.1;
+        let initial_weight = model.weights[0];
+        let mut gradient = vec![0.0; model.params()];
+        gradient[0] = 4.0;
+        model.apply_gradient(&gradient, 2, &cfg).unwrap();
+        assert!((model.weights[0] - (initial_weight - 0.2)).abs() < 1.0e-7);
+        assert_eq!(model.adam_steps, 0);
+        assert!(
+            model
+                .first_moment
+                .iter()
+                .chain(&model.second_moment)
+                .all(|value| *value == 0.0)
+        );
+        let first = model.train_epoch(&samples, &cfg).unwrap();
+        for _ in 0..29 {
+            model.train_epoch(&samples, &cfg).unwrap();
+        }
+        assert!(model.loss.unwrap() < first);
+    }
+
+    #[test]
+    fn failed_epoch_keeps_last_valid_model() {
+        let samples = dataset();
+        let mut model = Network::new("word", &samples, 7).unwrap();
+        model.epochs = 1;
+        model.loss = Some(1.0);
+        model.adam_steps = 1;
+        model.first_moment[0] = MAX_MOMENT;
+        model.validate().unwrap();
+        let before = serde_json::to_string(&model).unwrap();
+        assert!(model.train_epoch(&samples, &config("adam")).is_err());
+        assert_eq!(before, serde_json::to_string(&model).unwrap());
+    }
+
+    #[test]
+    fn invalid_inputs_and_models_are_rejected() {
+        let samples = dataset();
+        let model = Network::new("word", &samples, 7).unwrap();
+        assert_eq!(model.params(), 8290);
+        assert_eq!(model.bytes(), 8290 * 12);
+        let mut malformed = model.clone();
+        malformed.weights.pop();
+        assert!(malformed.predict("hello").is_err());
+        malformed = model.clone();
+        malformed.first_moment.push(0.0);
+        assert!(malformed.validate().is_err());
+        malformed = model.clone();
+        malformed.weights.resize(100_000, 0.0);
+        let serialized = serde_json::to_string(&malformed).unwrap();
+        let untrusted: Network = serde_json::from_str(&serialized).unwrap();
+        assert!(untrusted.predict("text").is_err());
+        malformed = model.clone();
+        malformed.weights[0] = f32::NAN;
+        assert!(malformed.validate().is_err());
+        malformed = model.clone();
+        malformed.second_moment[0] = -1.0;
+        assert!(malformed.validate().is_err());
+        malformed = model.clone();
+        malformed.labels.reverse();
+        assert!(malformed.validate().is_err());
+        malformed = model.clone();
+        malformed.labels = (0..65).map(|i| format!("{i:02}")).collect();
+        assert!(malformed.validate().is_err());
+        malformed = model.clone();
+        malformed.kind = "unknown".into();
+        assert!(malformed.validate().is_err());
+        malformed = model.clone();
+        malformed.epochs = usize::MAX;
+        assert!(malformed.validate().is_err());
+        let unknown_sample = [Sample {
+            text: "hello".into(),
+            label: "unknown".into(),
+        }];
+        assert!(model.validate_samples(&unknown_sample).is_err());
+        assert!(model.predict(&"a".repeat(MAX_TEXT + 1)).is_err());
+        let mut cfg = config("adam");
+        cfg.rate = f32::INFINITY;
+        assert!(cfg.validate().is_err());
+        cfg.rate = 0.1;
+        cfg.accumulation = usize::MAX;
+        assert!(cfg.validate().is_err());
+    }
+}

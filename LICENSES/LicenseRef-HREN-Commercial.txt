@@ -1,0 +1,16 @@
+HREN Studio Commercial License
+LicenseRef-HREN-Commercial
+
+This identifier refers to an alternative to the GNU GPL version 3 for
+HREN Studio. The commercial option applies to a recipient only under
+a separate signed agreement with the holder of the relevant rights.
+The signed agreement identifies the covered material and specifies the
+rights, scope, payment terms and obligations of that recipient.
+
+This notice does not grant proprietary rights by itself. Without a separate
+agreement you may use, modify and distribute the public version under
+the GNU GPL version 3, including for commercial purposes. No royalty is
+due for exercising the rights granted by the GPL. Separately licensed
+third-party components remain subject to their own terms.
+
+For a commercial agreement, contact me@olegfed.ru.

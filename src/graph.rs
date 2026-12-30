@@ -1,0 +1,367 @@
+// Copyright (c) 2026 me@olegfed.ru
+// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-HREN-Commercial
+
+//! Ordered execution of a bounded, typed directed acyclic graph.
+use crate::project::Expert;
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Graph {
+    pub nodes: Vec<Node>,
+    pub edges: Vec<Edge>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+    pub id: u32,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expert: Option<u32>,
+    pub x: f32,
+    pub y: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyword: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Edge {
+    pub from: u32,
+    pub to: u32,
+    #[serde(default)]
+    pub port: u8,
+}
+
+#[derive(Serialize, Debug)]
+pub struct Step {
+    pub id: u32,
+    pub expert: Option<u32>,
+    pub kind: String,
+    pub mode: Option<String>,
+    pub probabilities: Vec<f32>,
+    pub raw: Vec<f32>,
+    pub port: Option<u8>,
+}
+#[derive(Serialize, Debug)]
+pub struct Prediction {
+    pub labels: Vec<String>,
+    pub probabilities: Vec<f32>,
+    pub trace: Vec<Step>,
+    pub total: usize,
+    pub active: usize,
+    pub elapsed_ms: f64,
+}
+
+fn combine(rows: &[&[f32]], vote: bool) -> Vec<f32> {
+    let mut scores = vec![0.0; rows[0].len()];
+    for row in rows {
+        if vote {
+            // A tied expert splits its vote among all maxima.
+            let m = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let count = row.iter().filter(|&&v| v == m).count() as f32;
+            for (s, &v) in scores.iter_mut().zip(*row) {
+                if v == m {
+                    *s += 1.0 / count;
+                }
+            }
+        } else {
+            for (s, v) in scores.iter_mut().zip(*row) {
+                *s += v;
+            }
+        }
+    }
+    for s in &mut scores {
+        *s /= rows.len() as f32;
+    }
+    scores
+}
+
+impl Graph {
+    /// Drafts can contain open ports but must be safe to display and serialize.
+    pub fn check_draft(&self, experts: &[Expert]) -> Result<()> {
+        ensure!(
+            self.nodes.len() <= 96 && self.edges.len() <= 256,
+            "graph_limit"
+        );
+        let mut ids = BTreeSet::new();
+        let mut used = BTreeSet::new();
+        for n in &self.nodes {
+            ensure!(
+                n.id > 0 && ids.insert(n.id) && n.x.abs() <= 100000.0 && n.y.abs() <= 100000.0,
+                "node"
+            );
+            ensure!(
+                matches!(
+                    n.kind.as_str(),
+                    "input" | "expert" | "router" | "aggregate" | "output"
+                ),
+                "node"
+            );
+            if n.kind == "expert" {
+                ensure!(
+                    experts.iter().any(|e| Some(e.id) == n.expert) && used.insert(n.expert),
+                    "missing_expert"
+                );
+            } else {
+                ensure!(n.expert.is_none(), "node");
+            }
+            ensure!(
+                n.keyword
+                    .as_ref()
+                    .is_none_or(|s| n.kind == "router" && s.len() <= 512)
+                    && n.mode
+                        .as_deref()
+                        .is_none_or(|s| n.kind == "aggregate" && matches!(s, "vote" | "mean")),
+                "node"
+            );
+        }
+        let mut seen = BTreeSet::new();
+        for e in &self.edges {
+            ensure!(
+                ids.contains(&e.from)
+                    && ids.contains(&e.to)
+                    && e.from != e.to
+                    && e.port <= 1
+                    && seen.insert((e.from, e.to, e.port)),
+                "edge"
+            );
+        }
+        Ok(())
+    }
+
+    fn order(&self, experts: &[Expert]) -> Result<Vec<&Node>> {
+        self.check_draft(experts)?;
+        for role in ["input", "output"] {
+            ensure!(
+                self.nodes.iter().filter(|n| n.kind == role).count() == 1,
+                "terminals"
+            );
+        }
+        let nodes: BTreeMap<_, _> = self.nodes.iter().map(|n| (n.id, n)).collect();
+        let mut degrees = BTreeMap::new();
+        let mut queue = VecDeque::new();
+        let mut labels = None;
+        for n in &self.nodes {
+            let ins = self.edges.iter().filter(|e| e.to == n.id).count();
+            let outs: Vec<_> = self.edges.iter().filter(|e| e.from == n.id).collect();
+            for e in &outs {
+                let to = &nodes[&e.to].kind;
+                let valid = match n.kind.as_str() {
+                    "input" | "router" => matches!(to.as_str(), "expert" | "router"),
+                    "expert" | "aggregate" => {
+                        matches!(to.as_str(), "expert" | "aggregate" | "output")
+                    }
+                    _ => false,
+                };
+                ensure!(valid && (n.kind == "router" || e.port == 0), "ports");
+            }
+            ensure!(n.kind == "output" || !outs.is_empty(), "dangling");
+            match n.kind.as_str() {
+                "input" => {
+                    ensure!(ins == 0, "ports");
+                    queue.push_back(n);
+                }
+                "aggregate" => ensure!(ins >= 2, "aggregate"),
+                "router" => {
+                    ensure!(
+                        n.keyword.as_ref().is_some_and(|s| !s.trim().is_empty()),
+                        "keyword"
+                    );
+                    ensure!(
+                        ins == 1 && outs.len() == 2 && outs[0].port != outs[1].port,
+                        "route"
+                    );
+                }
+                "expert" => {
+                    ensure!(ins == 1, "one_input");
+                    let model = &experts
+                        .iter()
+                        .find(|e| Some(e.id) == n.expert)
+                        .unwrap()
+                        .model;
+                    ensure!(model.epochs > 0, "untrained");
+                    ensure!(labels.is_none_or(|l| l == &model.labels), "incompatible");
+                    labels = Some(&model.labels);
+                }
+                _ => ensure!(ins == 1, "one_input"),
+            }
+            degrees.insert(n.id, ins);
+        }
+        let mut order = Vec::new();
+        while let Some(n) = queue.pop_front() {
+            order.push(n);
+            for e in self.edges.iter().filter(|e| e.from == n.id) {
+                let count = degrees.get_mut(&e.to).unwrap();
+                *count -= 1;
+                if *count == 0 {
+                    queue.push_back(nodes[&e.to]);
+                }
+            }
+        }
+        ensure!(order.len() == self.nodes.len(), "cycle");
+        ensure!(labels.is_some(), "no_expert");
+        Ok(order)
+    }
+
+    pub fn validate(&self, experts: &[Expert]) -> Result<()> {
+        self.order(experts).map(drop)
+    }
+
+    pub fn run(&self, experts: &[Expert], text: &str) -> Result<Prediction> {
+        let start = std::time::Instant::now();
+        ensure!(!text.trim().is_empty() && text.len() <= 16384, "input");
+        let order = self.order(experts)?;
+        let mut trace: Vec<Step> = vec![];
+        let mut active = 0;
+        let mut labels = vec![];
+        let total = experts
+            .iter()
+            .filter(|e| self.nodes.iter().any(|n| n.expert == Some(e.id)))
+            .map(|e| e.model.params())
+            .sum();
+        for n in order {
+            let inputs: Vec<&[f32]> = self
+                .edges
+                .iter()
+                .filter(|e| e.to == n.id)
+                .filter_map(|e| {
+                    trace
+                        .iter()
+                        .find(|s| s.id == e.from && s.port.is_none_or(|p| e.port == p))
+                })
+                .map(|s| s.probabilities.as_slice())
+                .collect();
+            if n.kind != "input" && inputs.is_empty() {
+                continue;
+            }
+            let mut step = Step {
+                id: n.id,
+                kind: n.kind.clone(),
+                expert: n.expert,
+                mode: n.mode.clone(),
+                probabilities: vec![],
+                raw: vec![],
+                port: None,
+            };
+            match n.kind.as_str() {
+                "router" => {
+                    step.port =
+                        Some(u8::from(!text.to_lowercase().contains(
+                            &n.keyword.as_ref().unwrap().trim().to_lowercase(),
+                        )))
+                }
+                "expert" => {
+                    let model = &experts
+                        .iter()
+                        .find(|e| Some(e.id) == n.expert)
+                        .unwrap()
+                        .model;
+                    if labels.is_empty() {
+                        labels = model.labels.clone();
+                    }
+                    active += model.params();
+                    step.raw = model.predict(text)?;
+                    step.probabilities = if inputs[0].is_empty() {
+                        step.raw.clone()
+                    } else {
+                        step.mode = Some("refine".into());
+                        combine(&[inputs[0], &step.raw], false)
+                    };
+                }
+                "aggregate" => {
+                    step.probabilities = combine(&inputs, n.mode.as_deref() == Some("vote"))
+                }
+                "output" => step.probabilities = inputs[0].to_vec(),
+                _ => {}
+            }
+            trace.push(step);
+        }
+        let probabilities = trace
+            .last()
+            .filter(|s| s.kind == "output")
+            .map(|s| s.probabilities.clone())
+            .unwrap_or_default();
+        ensure!(
+            !probabilities.is_empty()
+                && probabilities.iter().all(|v| v.is_finite())
+                && (probabilities.iter().sum::<f32>() - 1.0).abs() < 0.001,
+            "no_result"
+        );
+        Ok(Prediction {
+            labels,
+            probabilities,
+            trace,
+            total,
+            active,
+            elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+        })
+    }
+
+    pub fn parallel(ids: &[u32]) -> Self {
+        if ids.is_empty() {
+            return Self::default();
+        }
+        let mut g = Self::default();
+        let mid = (ids.len() - 1) as f32 * 72.5;
+        let node = |id, kind: &str, x, y, expert| Node {
+            id,
+            kind: kind.into(),
+            x,
+            y,
+            expert,
+            mode: if kind == "aggregate" {
+                Some("mean".into())
+            } else {
+                None
+            },
+            keyword: None,
+        };
+        g.nodes.push(node(1, "input", 0., mid, None));
+        let next = ids.len() as u32 + 2;
+        for (i, &id) in ids.iter().enumerate() {
+            let nid = i as u32 + 2;
+            g.nodes
+                .push(node(nid, "expert", 240., i as f32 * 145., Some(id)));
+            g.edges.push(Edge {
+                from: 1,
+                to: nid,
+                port: 0,
+            });
+            g.edges.push(Edge {
+                from: nid,
+                to: next,
+                port: 0,
+            });
+        }
+        if ids.len() > 1 {
+            g.nodes.push(node(next, "aggregate", 480., mid, None));
+            g.edges.push(Edge {
+                from: next,
+                to: next + 1,
+                port: 0,
+            });
+            g.nodes.push(node(next + 1, "output", 720., mid, None));
+        } else {
+            g.nodes.push(node(next, "output", 480., mid, None));
+        }
+        g
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn distinct_aggregation_rules() {
+        let a: [&[f32]; 3] = [&[0.51, 0.49], &[0.6, 0.4], &[0.01, 0.99]];
+        assert!((combine(&a, false)[0] - 1.12 / 3.).abs() < 1e-6);
+        assert_eq!(combine(&a, true), vec![2. / 3., 1. / 3.]);
+        assert_eq!(combine(&[&[0.5, 0.5]], true), vec![0.5, 0.5]);
+    }
+}

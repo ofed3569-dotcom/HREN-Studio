@@ -1,0 +1,24 @@
+Copyright (c) 2026 me@olegfed.ru
+
+HREN Studio — Hierarchical Recurrent Expert Network
+GPLv3 + Commercial License
+
+You may use HREN Studio under the public GNU GPL version 3 terms below
+or under a separate commercial agreement with the rights holder.
+Commercial use under the GPL is permitted without a royalty.
+
+The public edition of HREN Studio, including the original application code,
+documentation, user interface, artwork, demonstration data and media, is
+free software. You can redistribute it and/or modify it under the terms of
+the GNU General Public License, version 3 only, as published by the Free
+Software Foundation. See LICENSE for the complete text.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY, including the implied warranties of MERCHANTABILITY and
+FITNESS FOR A PARTICULAR PURPOSE, to the extent permitted by law.
+
+SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-HREN-Commercial
+
+Third-party components are subject to their own terms. See
+THIRD-PARTY-NOTICES.txt. For information about a separate commercial
+agreement, see COMMERCIAL.md or contact me@olegfed.ru.

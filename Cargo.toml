@@ -1,0 +1,33 @@
+[package]
+name = "hren-studio"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only OR LicenseRef-HREN-Commercial"
+authors = ["me@olegfed.ru"]
+publish = false
+description = "Build, train and connect AI experts on your own hardware."
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+anyhow = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+
+[target.'cfg(windows)'.dependencies]
+http = "1.3"
+rfd = { version = "0.18", default-features = false }
+tao = { version = "0.38", default-features = false, features = ["rwh_06"] }
+windows = { version = "0.62", default-features = false, features = ["Win32_Graphics_Dxgi", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_System_SystemInformation"] }
+wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+webview2-com = {version = "0.39", optional = true}
+
+[features]
+preview = ["dep:webview2-com", "windows/Win32_UI_Shell", "windows/Win32_System_Com"]
+
+[profile.release]
+strip = "symbols"
+
+[profile.release.build-override]
+debug = 1

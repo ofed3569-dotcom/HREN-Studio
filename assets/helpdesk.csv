@@ -1,0 +1,61 @@
+text,label
+Where is my order,Delivery
+Track my delivery,Delivery
+The package is late,Delivery
+When will my parcel arrive,Delivery
+My shipment hasn't arrived,Delivery
+Can you send a tracking number,Delivery
+My order is still in transit,Delivery
+How long will delivery take,Delivery
+Please change my shipping address,Delivery
+My package has not been delivered,Delivery
+Where is my parcel,Delivery
+Delivery is delayed,Delivery
+Где мой заказ,Delivery
+Когда придёт моя посылка,Delivery
+Срок доставки прошёл,Delivery
+Как отследить доставку,Delivery
+Заказ ещё не пришёл,Delivery
+Посылка в пути,Delivery
+Доставка задерживается,Delivery
+Хочу изменить адрес доставки,Delivery
+I need a copy of my invoice,Billing
+Please send my receipt,Billing
+I was charged twice,Billing
+Why is the payment pending,Billing
+My card was declined,Billing
+There is a duplicate charge,Billing
+The invoice amount is wrong,Billing
+I cannot pay by card,Billing
+How much do I owe,Billing
+I paid twice for the same order,Billing
+Please check this payment,Billing
+Can I download an invoice,Billing
+Как оплатить картой,Billing
+Пришлите чек за заказ,Billing
+С карты дважды списали деньги,Billing
+Нужен счёт на оплату,Billing
+Почему не проходит платёж,Billing
+Ошибка оплаты по карте,Billing
+Оплата не прошла,Billing
+Списали два раза,Billing
+How do I return this item,Returns
+I would like a refund,Returns
+The shoes don't fit,Returns
+Can I exchange this for a larger size,Returns
+I received a damaged item,Returns
+Please send a return label,Returns
+I need to return a broken product,Returns
+What's your refund policy,Returns
+Can I send this back,Returns
+I want my money back,Returns
+I ordered the wrong size,Returns
+Return the item for a refund,Returns
+Как вернуть товар,Returns
+Мне нужен возврат денег,Returns
+Не подошёл размер,Returns
+Хочу обменять товар,Returns
+Как оформить возврат,Returns
+Товар повреждён,Returns
+Верните мне деньги,Returns
+Можно обменять на другой размер,Returns

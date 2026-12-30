@@ -1,0 +1,13 @@
+# Changelog
+
+## 0.1.0 · Public Alpha
+
+- Replaced the research landing screen with project creation, recent projects and an offline help desk demo.
+- Added independently trainable word, character and hybrid text classifiers, CSV loading and model import and export.
+- Added a typed graph editor with five executable templates, undo and redo, automatic connections, layout and validation.
+- Added single-model comparison, routing traces, timing and working-set reporting.
+- Added versioned local project files, epoch checkpoints and training recovery.
+- Added English and Russian UI, light and dark themes and an optional local inference worker.
+- Added the GPLv3 text, copyright and third-party notices to Settings → About HREN Studio.
+
+Projects and exported classifiers use format version 1. Earlier research workspaces and adapter files have a separate format.
