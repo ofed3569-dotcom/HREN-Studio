@@ -1,6 +1,6 @@
 # Build and verify on Windows
 
-Use Windows 11 x64, an installed Microsoft Edge WebView2 Runtime and a recent stable Rust toolchain with the 2024 edition, Clippy and rustfmt. The verified build used Rust 1.100.1, the Windows GNU target and MinGW-w64. Install a matching linker and `dlltool` for that target. The UI tests and release script use Node.js 24 without npm packages. No Python, CUDA toolkit, model download or cloud account is required for the classifier workflow.
+Use Windows 11 x64, an installed Microsoft Edge WebView2 Runtime and a recent stable Rust toolchain with the 2024 edition, Clippy and rustfmt. The verified build used Rust 1.100.1, the Windows GNU target and MinGW-w64. Use the GNU host toolchain with `rust-lld` and `dlltool`. Install x64 MinGW-w64 binutils and add its `bin` directory to `PATH`. Check that `as.exe --version` reports a target such as `x86_64-w64-mingw32`. The Rust copy of `dlltool` calls this assembler to create import libraries. A missing assembler can cause a `dlltool: CreateProcess` build error. The UI tests and release script use Node.js 24 without npm packages. No Python, CUDA toolkit, model download or cloud account is required for the classifier workflow.
 
 ### Verified build
 

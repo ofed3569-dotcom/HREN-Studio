@@ -29,6 +29,23 @@ try {
         $sysroot = rustc --print sysroot
         $tools = Join-Path $sysroot 'lib/rustlib/x86_64-pc-windows-gnu/bin'
         $env:PATH = "$tools;$tools/self-contained;$env:PATH"
+        # The Rust-supplied dlltool launches an external assembler.
+        $assembler = Get-Command as.exe -CommandType Application -ErrorAction SilentlyContinue
+        if (!$assembler -and (Get-Command gcc.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+            $candidate = gcc.exe -print-prog-name=as
+            if (!$LASTEXITCODE -and $candidate -and [IO.Path]::IsPathFullyQualified($candidate)) {
+                $env:PATH = "$(Split-Path -Parent $candidate);$env:PATH"
+                $assembler = Get-Command as.exe -CommandType Application -ErrorAction SilentlyContinue
+            }
+        }
+        if (!$assembler) {
+            throw 'Windows GNU needs as.exe. Add the x64 MinGW-w64 binutils bin directory to PATH.'
+        }
+        $info = & $assembler.Source --version
+        if ($LASTEXITCODE -or ($info -join ' ') -notmatch 'x86_64[-a-z0-9]*-mingw') {
+            throw 'Use the MinGW-w64 x64 assembler. Check as.exe --version and PATH order.'
+        }
+        Write-Output $info[0]
         if (-not $previousLinker) { $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = 'rust-lld' }
     }
 

@@ -7,7 +7,8 @@ The source archive includes the application, editable UI, data, tests,
 build scripts, Cargo.lock and dependency inventory.
 
 Extract the source and open PowerShell in the hren-studio directory.
-Use a stable x86_64-pc-windows-gnu Rust toolchain and MinGW-w64.
+Use a stable x86_64-pc-windows-gnu Rust toolchain with Clippy and rustfmt.
+Add MinGW-w64 x64 binutils (as.exe) to PATH. Use PowerShell 7.
 Run these commands to obtain the exact dependency sources and rebuild.
 
     cargo fetch --locked --target x86_64-pc-windows-gnu
