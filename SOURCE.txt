@@ -1,0 +1,23 @@
+HREN Studio 0.1.0 Public Alpha for Windows x64
+Copyright (c) 2026 me@olegfed.ru
+
+Download hren-studio-0.1.0-source.zip from the same release as
+HREN-Studio-0.1.0-win64.zip. Check both downloads against SHA256SUMS.txt.
+The source archive includes the application, editable UI, data, tests,
+build scripts, Cargo.lock and dependency inventory.
+
+Extract the source and open PowerShell in the hren-studio directory.
+Use a stable x86_64-pc-windows-gnu Rust toolchain and MinGW-w64.
+Run these commands to obtain the exact dependency sources and rebuild.
+
+    cargo fetch --locked --target x86_64-pc-windows-gnu
+    ./scripts/check-windows.ps1 -ExpectedAbi gnu
+
+See docs/build.md for prerequisites and instructions. Each registry
+source archive and its SHA-256 digest are listed in docs/dependencies.csv.
+Microsoft Edge WebView2 Runtime must be installed separately on Windows.
+The loader and other third-party components have their own terms.
+See THIRD-PARTY-NOTICES.txt and docs/licenses.md.
+
+The public edition is under GNU GPL version 3. See LICENSE.
+For separate commercial terms see COMMERCIAL.md or contact me@olegfed.ru.

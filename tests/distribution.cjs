@@ -10,6 +10,11 @@ const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 const cargo = read('Cargo.toml');
 const version = cargo.match(/^version = "([^"]+)"$/m)[1];
 const credit = read('COPYRIGHT').split(/\r?\n/)[0];
+const source = read('SOURCE.txt');
+for (const name of [`hren-studio-${version}-source.zip`, `HREN-Studio-${version}-win64.zip`,
+  'SHA256SUMS.txt', 'docs/dependencies.csv', 'scripts/check-windows.ps1', credit]) {
+  assert.ok(source.includes(name), 'Stale or missing source instructions for ' + name);
+}
 const license = read('LICENSE');
 const notices = read('THIRD-PARTY-NOTICES.txt');
 assert.match(credit, /^Copyright \(c\) \d{4} .*me@olegfed\.ru/);
