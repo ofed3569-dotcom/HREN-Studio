@@ -137,7 +137,7 @@ function builder(){
   cleanup=window.mountBuilder(view,{tr:t,escape:esc,icon,project:vm.project,active:vm.active,kindName,
     onMount:window.previewMode?(api=>window.canvasTest=api):null,
     change:graph=>{vm.setGraph(graph);header()},
-    validate:async graph=>{try{await rpc('validate',{graph});return null}catch(e){return e.message}},
+    validate:graph=>vm.validateGraph(graph),
     run:()=>{vm.selectSystem('graph');go('playground')},
     add:()=>{go('experts');wizard()},notify,confirm:ask});
 }
@@ -203,7 +203,7 @@ async function training(cmd,args){
   async function poll(){
     if(!running)return;
     try{
-      const p=await rpc('progress');
+      const p=await vm.trainingProgress();
       if(p&&running){
         $('progress').max=p.total;$('progress').value=p.done;
         $('stat').textContent=`${p.done} / ${p.total} · ${t('Loss','Потери')} ${p.loss?.toFixed(6)??'—'}`;
@@ -293,8 +293,8 @@ async function act(action){
     case 'kind':edit.name=$('expertName').value;edit.kind=arg;wizardView(1);break;
     case 'source':edit.source=arg;wizardView(2);break;
     case 'csv':{
-      const meta=await rpc('csv');
-      if(meta&&dialog.open){edit.source='csv';edit.csv=meta;wizardView(2)}
+      const draft=edit;
+      if(await vm.chooseData(draft)&&edit===draft&&dialog.open)wizardView(2);
       break;
     }
     case 'profile':edit.profile=arg;if(arg!=='custom')edit.config=preset(arg);wizardView(3);break;
@@ -307,7 +307,7 @@ async function act(action){
       wizardView(step+1);break;
     case 'back':wizardView(step-1);break;
     case 'start':if(readConfig())await training(edit.id?'train':'add',edit);break;
-    case 'stop':await rpc('stop');if(dialog.open){const b=dialog.querySelector('[data-action=stop]');if(b){b.disabled=true;b.textContent=t('Finishing epoch…','Завершение эпохи…')}}break;
+    case 'stop':if(await vm.stopTraining()&&dialog.open){const b=dialog.querySelector('[data-action=stop]');if(b){b.disabled=true;b.textContent=t('Finishing epoch…','Завершение эпохи…')}}break;
     case 'train':wizard(e);break;
     case 'resume':await training('resume',{id});break;
     case 'test':vm.selectSystem(String(id));go('playground');break;
@@ -316,7 +316,7 @@ async function act(action){
     case 'renamed':await mutate('rename',{id:renaming,name:$('rename').value});break;
     case 'duplicate':await mutate('duplicate',{id});break;
     case 'import':await mutate('import',{});break;
-    case 'export':if(await rpc('export',{id})){closeModal();notify(t('Model exported without training data','Модель экспортирована без обучающих текстов'))}break;
+    case 'export':if(await vm.exportExpert(id)){closeModal();notify(t('Model exported without training data','Модель экспортирована без обучающих текстов'))}break;
     case 'remove':if(await ask(t('Remove this expert and its connections?','Удалить эксперта и его связи?'),t('Remove','Удалить'),true))await mutate('remove',{id});break;
     case 'run':await run();break;
     case 'about':await about();break;
@@ -368,7 +368,7 @@ async function boot(){
   if(window.previewMode){
     const {runPreview}=await import('./preview.js');
     const appearance=(locale,palette)=>{lang=locale;theme=palette;setTheme()};
-    await runPreview({vm,view,dialog,$,act,go,save,mutate,playground,rpc,closeModal,appearance,currentPage:()=>page});
+    await runPreview({vm,view,dialog,$,act,go,save,mutate,playground,closeModal,appearance,currentPage:()=>page});
   }
 }
 boot().catch(err=>{

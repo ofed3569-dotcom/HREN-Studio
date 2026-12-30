@@ -36,6 +36,7 @@ export class StudioViewModel {
   #revision = 0;
   #request;
   #pending = false;
+  #training = null;
 
   constructor(request, busyMessage = () => 'busy') {
     this.#request = request;
@@ -99,10 +100,60 @@ export class StudioViewModel {
 
   async editExpert(command, args) {
     return this.#exclusive(async () => {
-      const result = await this.#request(command, {...args, graph: this.project.graph});
-      if (result) this.#adopt(result, true);
-      return result;
+      if (['add','train','resume'].includes(command)) this.#training = {stopping:false};
+      try {
+        const result = await this.#request(command, {...args, graph: this.project.graph});
+        if (result) this.#adopt(result, true);
+        return result;
+      } finally {
+        this.#training = null;
+      }
     });
+  }
+
+  // These two commands may run while the training request holds the session.
+  // Never apply a late response to the next training dialog.
+  async trainingProgress() {
+    const job = this.#training;
+    if (!job) return null;
+    const progress = await this.#request('progress');
+    return job === this.#training ? progress : null;
+  }
+
+  async stopTraining() {
+    const job = this.#training;
+    if (!job || job.stopping) return false;
+    job.stopping = true;
+    try {
+      await this.#request('stop');
+      return job === this.#training;
+    } catch (error) {
+      job.stopping = false;
+      throw error;
+    }
+  }
+
+  async chooseData(draft) {
+    return this.#exclusive(async () => {
+      const file = await this.#request('csv');
+      if (!file) return false;
+      draft.source = 'csv';
+      draft.csv = file;
+      return true;
+    });
+  }
+
+  async exportExpert(id) {
+    return this.#exclusive(() => this.#request('export', {id}));
+  }
+
+  async validateGraph(graph) {
+    try {
+      await this.#request('validate', {graph});
+      return null;
+    } catch (error) {
+      return error.message;
+    }
   }
 
   // Retain a baseline only while the project and its experts are unchanged.

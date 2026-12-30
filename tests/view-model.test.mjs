@@ -139,3 +139,48 @@ test('a screen can be rendered without a WebView or a running Rust process', () 
   assert.match(html,/example.hren/);
   assert.match(html,/контрольную точку/);
 });
+
+test('stop and progress bypass the training lock, with no stale progress or duplicate stop', async () => {
+  const training=deferred(), progress=deferred();
+  const calls=[];
+  const vm=await model(cmd=>{
+    calls.push(cmd);
+    if(cmd==='train')return training.promise;
+    if(cmd==='progress')return progress.promise;
+    return true;
+  });
+  const result=vm.editExpert('train',{id:1});
+  await assert.rejects(vm.exportExpert(1),/busy/);
+  const poll=vm.trainingProgress();
+  assert.equal(await vm.stopTraining(),true);
+  assert.equal(await vm.stopTraining(),false);
+  training.resolve({...project(),stopped:true});
+  assert.equal((await result).stopped,true);
+  progress.resolve({done:2,total:12});
+  assert.equal(await poll,null);
+  assert.equal(await vm.trainingProgress(),null);
+  assert.equal(await vm.stopTraining(),false);
+  assert.deepEqual(calls,['train','progress','stop']);
+});
+
+test('file selection preserves the draft on cancel and export leaves the project clean', async () => {
+  const file={name:'training.csv',rows:20}, picks=[null,file];
+  const vm=await model((cmd,data)=>{
+    if(cmd==='csv')return picks.shift();
+    if(cmd==='export')return data.id===2;
+    if(cmd==='validate' && !data.graph.nodes.length)throw Error('Missing input');
+    return true;
+  });
+  const draft=expertDraft();
+  const initial=structuredClone(draft);
+  assert.equal(await vm.chooseData(draft),false);
+  assert.deepEqual(draft,initial);
+  assert.equal(await vm.chooseData(draft),true);
+  assert.deepEqual(draft.csv,file);
+  assert.equal(draft.source,'csv');
+  vm.dirty=false;
+  assert.equal(await vm.exportExpert(2),true);
+  assert.equal(await vm.validateGraph({nodes:[]}), 'Missing input');
+  assert.equal(await vm.validateGraph(vm.project.graph),null);
+  assert.equal(vm.dirty,false);
+});

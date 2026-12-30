@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-HREN-Commercial
 
 // In-process presentation and layout checks. Only available in a preview build.
-export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground,rpc,closeModal,appearance,currentPage}){
+export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground,closeModal,appearance,currentPage}){
   const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   const report={frames:[],issues:[],width:innerWidth,height:innerHeight,scale:devicePixelRatio};
   function check(condition,description){if(!condition)throw Error(description)}
@@ -93,7 +93,7 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
       check(vm.project.experts.at(-1)?.name===name,'Train '+name);
     }
     go('builder');window.canvasTest.action('auto');check(vm.project.graph.nodes.length===5,'Connect scratch project');
-    const prediction=await rpc('predict',{text:'Please send a receipt',graph:vm.project.graph});check(prediction.result.active===16646,'Run scratch graph');
+    const prediction=await vm.predict('Please send a receipt');check(prediction.result.active===16646,'Run scratch graph');
     go('experts');await act('duplicate-1');check(vm.project.experts.length===3,'Duplicate');
     await act('export-2');await act('import');check(vm.project.experts.length===4,'Import');
     await mutate('remove',{id:4});check(vm.project.experts.length===3,'Remove');
