@@ -10,13 +10,13 @@ Run the following checks from the repository root.
 cargo fmt --all --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked
-node --check ui/app.js
-node tests/templates.cjs
-node tests/distribution.cjs
+node tests/check-ui.cjs
 cargo build --locked --release
 ```
 
-If you change templates, regenerate the shared fixtures using `node tests/templates.cjs --write`, inspect the diff and verify their predictions in Rust. For UI changes, check both themes at a narrow window width as well as a large display. See [adding a module](docs/modules.md) for the model contract.
+On Windows you can run `./scripts/check-windows.ps1 -Smoke` in PowerShell 7 for the Rust and desktop checks. Run `node tests/check-ui.cjs` with Node.js 24 for the presentation and release checks. No npm installation is required. The [CI workflow](.github/workflows/ci.yml) also exercises both Windows toolchains.
+
+Keep computation and file validation in Rust, command state in the view model and window events in the UI binding layer. See [architecture](docs/architecture.md) for the file map. If you change templates, regenerate the shared fixtures using `node tests/templates.cjs --write`, inspect the diff and verify their predictions in Rust. For UI changes, check both themes at a narrow window width as well as a large display. See [adding a module](docs/modules.md) for the model contract.
 
 Include only material you are entitled to contribute. Do not commit project files, training corpora, weights, credentials, private paths or build output. Identify the origin and license of any code, data or assets from other sources.
 

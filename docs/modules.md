@@ -14,6 +14,6 @@ Keep file dialogs and rendering outside model code. Run costly operations throug
 
 ## Graph nodes
 
-Add the node kind and its fields to `src/graph.rs`. Specify the input value type, output value type, fan-in, fan-out and inactive-branch behavior. Update draft validation, executable validation, evaluation and the execution trace in one patch. Add the node to `ui/builder.js`, including ports, editing controls, localized errors and connection checks.
+Add the node kind and its fields to `src/graph.rs`. Specify the input value type, output value type, fan-in, fan-out and inactive-branch behavior. Update draft validation, executable validation, evaluation and the execution trace in one patch. Define ports, templates and connection checks in `ui/graph-model.js`. Add the node and its controls in `ui/builder.js`. Keep the revision and result lifecycle in `ui/view-model.mjs` and translate new errors in `ui/messages.mjs`.
 
 Add a numerical integration test using a hand-computable example. Include malformed shapes, incompatible inputs, serialization and unreachable or cyclic topology tests. Run [the standard checks](../CONTRIBUTING.md). If a new template is involved, regenerate and review the shared fixture.

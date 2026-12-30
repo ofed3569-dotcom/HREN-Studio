@@ -14,7 +14,9 @@ This public alpha lets you train small neural text classifiers on a Windows PC a
 
 ## Getting started
 
-Use Windows 11 x64 and the Microsoft Edge WebView2 Runtime. Follow the [build guide](build.md). The demo runs on the CPU without Python, CUDA or external weights. [Watch the walkthrough](media/demo.mp4) or [create an expert](experts.md).
+Use Windows 11 x64 with the Microsoft Edge WebView2 Runtime installed. Download `HREN-Studio-0.1.0-win64.zip`, extract the whole folder and open `HREN-Studio.exe`. Keep `WebView2Loader.dll` next to it. The application executable is unsigned.
+
+For the matching source, use `hren-studio-0.1.0-source.zip`. Compare both downloads with `SHA256SUMS.txt` and follow the [build guide](build.md). The demo runs on the CPU without Python, CUDA or external weights. [Watch the walkthrough](media/demo.mp4) or [create an expert](experts.md).
 
 ## Scope
 

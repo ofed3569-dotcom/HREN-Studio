@@ -1,12 +1,27 @@
 # Build and verify on Windows
 
-Use Windows 11 x64, an installed Microsoft Edge WebView2 Runtime and a recent stable Rust toolchain with the 2024 edition, Clippy and rustfmt. The verified build used Rust 1.100.1, the Windows GNU target and MinGW-w64. Install a matching linker and `dlltool` for that target. The optional JavaScript fixture check uses Node.js, without npm packages. No Python, CUDA toolkit, model download or cloud account is required for the classifier workflow.
+Use Windows 11 x64, an installed Microsoft Edge WebView2 Runtime and a recent stable Rust toolchain with the 2024 edition, Clippy and rustfmt. The verified build used Rust 1.100.1, the Windows GNU target and MinGW-w64. Install a matching linker and `dlltool` for that target. The UI tests and release script use Node.js 24 without npm packages. No Python, CUDA toolkit, model download or cloud account is required for the classifier workflow.
 
-### Build
+### Verified build
 
-From the repository root, run the following in PowerShell.
+Start PowerShell 7 at the repository root. Use an x64 Windows host toolchain. The check script sets up the GNU tool paths and stages the verified x64 loader automatically.
 
 ```powershell
+./scripts/check-windows.ps1 -ExpectedAbi gnu -Smoke
+```
+
+This runs formatting checks, Clippy, debug and release tests, a release build and Windows resource checks. The optional `-Smoke` flag starts Studio with a temporary profile and checks that the renderer responds. On an MSVC host, use `-ExpectedAbi msvc` with the C++ build tools and Windows SDK installed. The release executable is in the Cargo target directory under `release/hren-studio.exe`.
+
+### Manual build
+
+From the repository root, run the following in PowerShell. On a GNU host use Rust’s bundled linker to read the embedded Windows resources. Keep these environment variables set in the same terminal for preview and benchmark builds.
+
+```powershell
+if ((rustc -vV) -match 'host: x86_64-pc-windows-gnu') {
+    $tools = Join-Path (rustc --print sysroot) 'lib/rustlib/x86_64-pc-windows-gnu/bin'
+    $env:PATH = "$tools;$tools/self-contained;$env:PATH"
+    $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = 'rust-lld'
+}
 cargo build --locked --release
 ```
 
@@ -33,6 +48,11 @@ Run **Try Demo → Test graph → Run test**. For the default English message th
 The development feature `preview` runs in-process UI checks. Use an empty disposable directory. This mode writes sample project and model files, a private WebView2 profile, PNG frames and a JSON report. Only the application's own content is captured. The following example assumes the GNU loader setup above.
 
 ```powershell
+if ((rustc -vV) -match 'host: x86_64-pc-windows-gnu') {
+    $tools = Join-Path (rustc --print sysroot) 'lib/rustlib/x86_64-pc-windows-gnu/bin'
+    $env:PATH = "$tools;$tools/self-contained;$env:PATH"
+    $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = 'rust-lld'
+}
 cargo build --locked --release --features preview
 $env:HREN_PREVIEW = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 $env:HREN_VIEW = '1366x768x150'
@@ -44,12 +64,24 @@ cargo build --release --locked
 
 The dimensions describe the content surface in pixels. The third number is the WebView zoom percentage. This checks responsive layout. Native title bars and OS file dialogs are outside the surface. Keep generated profiles and local data out of source control.
 
-### Optional checks
+### UI checks and benchmark
 
 ```sh
+node tests/check-ui.cjs
 cargo run --locked --release --example measure
-node tests/templates.cjs
-node tests/distribution.cjs
 ```
 
-The first command trains the demo, checks six illustrative messages and measures 500 executions. The second compares the editor templates against the fixtures consumed by the Rust integration suite. The last checks the package version, licensing metadata and notice index for the locked Windows dependencies. It does not establish redistribution rights. See [verification](verification.md) for scope and measured results.
+The Node command checks syntax, desktop routes, the five graph templates, the view model and the dependency and license inventory. The benchmark trains the demo, checks six illustrative messages and measures 500 executions. See [verification](verification.md) for the scope of the checks.
+
+### Build the release archives
+
+Use a clean Git checkout on the Windows GNU host. Install Git, PowerShell 7, Node.js 24 and the Rust components listed above. Choose a new directory for the two archives and checksum file.
+
+```powershell
+./scripts/package-windows.ps1 -OutputDirectory ./dist/0.1.0 -Smoke
+Get-FileHash ./dist/0.1.0/*.zip -Algorithm SHA256
+```
+
+The script runs the checks, exports the committed source tree and copies an explicit list of runtime files, instructions and notices into the Windows archive. It refuses to overwrite a previous output directory. Compare the digests with `SHA256SUMS.txt`. Inspect the archive contents, try the extracted program, and build the extracted sources separately. ZIP timestamps may differ between runs.
+
+The [workflow](../.github/workflows/ci.yml) runs on pushes, pull requests and manual dispatch. Linux checks the portable Rust targets, renderer modules and release metadata. Windows checks both host toolchains and exercises packaging on GNU. The workflow has read-only repository access. It does not publish artifacts or start a desktop session.

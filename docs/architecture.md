@@ -7,11 +7,27 @@ The Rust package exposes a portable classifier engine and a Windows desktop bina
 | `src/network.rs` | CSV parsing, sparse features, neural forward and backward passes, Adam and SGD |
 | `src/graph.rs` | Structural checks, topological order, routing, combination, active parameter counts |
 | `src/project.rs` | Versioned documents, validation, size checks and replacement saves |
-| `src/studio.rs` | Session, training, checkpoints, recent projects and requests |
+| `src/studio.rs` | Application entry point, concurrency and shutdown |
+| `src/studio/request.rs` | Command names and argument validation |
+| `src/studio/session.rs` | Current project, open, save, recent files and recovery |
+| `src/studio/experts.rs` | Changes to the expert list and import or export |
+| `src/studio/training.rs` | Training, progress, stop requests and checkpoints |
 | `src/system.rs` | Working set, available RAM and adapter descriptions |
 | `src/desktop.rs` | Windows shell, local origin, dialogs and off-thread request dispatch |
 | `src/compat.rs` | Optional trusted native inference worker, outside the editable classifier graph |
-| `ui/` | English and Russian views, graph editor and in-memory undo history |
+| `ui/view-model.mjs` | Presentation state, draft settings, commands, results and active nodes |
+| `ui/graph-model.js` | Topology edits, templates, port checks, layout and undo history |
+| `ui/desktop-api.mjs` | Request transport and bundled license resources |
+| `ui/views.mjs` and `ui/messages.mjs` | Screen markup and localized messages |
+| `ui/app.js` and `ui/builder.js` | Bindings, focus, dialogs, canvas gestures and inspector |
+
+## Model, view and view model
+
+The desktop UI follows MVVM with explicit event bindings. The model lives in Rust. It owns datasets, weights, validation, execution and persisted state. The browser has an editable graph and lightweight summaries of the experts. It does not keep a second copy of the networks.
+
+When someone presses **Run test**, the view passes the query to `StudioViewModel`. Its injected request function sends the graph and comparison selection to the desktop adapter. The Rust service checks the graph and evaluates it on a worker thread. The view model accepts a result only if the query, selection and graph revision still match. The view renders the scores and highlights the executed nodes. Editing the graph clears the old highlights.
+
+File and expert commands execute one at a time. Saving takes a snapshot so that edits made during a save remain marked as unsaved. Training progress and cancellation do not wait on the session lock. A file picker can be replaced by a test implementation of `Files`. Node tests use an in-memory request function to exercise the view model without a browser. Rust tests check computation and file behavior separately. The in-process Windows preview covers the complete path.
 
 ## Values and execution
 

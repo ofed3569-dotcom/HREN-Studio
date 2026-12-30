@@ -9,5 +9,7 @@
 - Added versioned local project files, epoch checkpoints and training recovery.
 - Added English and Russian UI, light and dark themes and an optional local inference worker.
 - Added the GPLv3 text, copyright and third-party notices to Settings → About HREN Studio.
+- Separated presentation state from views, desktop communication and the Rust application service.
+- Added automated checks for the engine, graph editor, view model, Windows builds and release packages.
 
 Projects and exported classifiers use format version 1. Earlier research workspaces and adapter files have a separate format.

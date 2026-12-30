@@ -10,20 +10,22 @@ Run `cargo run --release --locked --example measure`. The timer starts before CS
 
 | Observation | Result |
 |---|---:|
-| Build the demo in memory, including training | 24.171 ms |
+| Build the demo in memory, including training | 23.958 ms |
 | Timed graph calls | 500 |
-| Lower median, sorted sample 250 | 0.11760 ms |
-| 95th percentile, sorted sample 475 | 0.13190 ms |
-| Benchmark process working set after the loop | 9,183,232 bytes |
+| Lower median, sorted sample 250 | 0.11790 ms |
+| 95th percentile, sorted sample 475 | 0.12630 ms |
+| Benchmark process working set after the loop | 9,170,944 bytes |
 | Example messages with the expected top class | 6 of 6 |
 
 The six messages are small checks with vocabulary similar to the training set. They do not establish an accuracy rate on real support tickets. The working set is a sample from the benchmark executable. It excludes the desktop renderer and does not measure a peak.
 
 ## Behavior checks
 
-The local release test suite passed 26 tests. It includes a finite-difference gradient comparison, a scalar Adam update, partial-batch accumulation, recovery of the random sequence, five actual UI template fixtures, class and port incompatibility, cyclic graphs, corrupted project and model files, a restart with saved data, and interrupted training with recovery. The memory checks exercise the admission threshold and file-size limits. They do not force the host to exhaust physical RAM or VRAM.
+The local Windows GNU build passed 36 Rust tests in both debug and release profiles, including nine integration tests. The suite includes a finite-difference gradient comparison, a scalar Adam update, partial-batch accumulation, recovery of the random sequence, five actual UI template fixtures, class and port incompatibility, cyclic graphs, corrupted project and model files, a restart with saved data, and interrupted training with recovery. The memory checks exercise the admission threshold and file-size limits. They do not force the host to exhaust physical RAM or VRAM.
 
-The built-in preview exercised the five screens in English and Russian, both themes, creating a project, training two new experts, Auto Connect, undo and redo, model export and import, saving and reopening a project and comparing a graph with one classifier. The matrix covered 1366×768, 1920×1080 and 2560×1080 at 100%, 125% and 150% WebView zoom. These checks used real rendered content with isolated profiles and fixed test paths. They did not change Windows display settings, drive native file dialogs or test every mouse gesture. The About check verified the contact, the GPL text through its final section and the WebView2 bindings entry in the notices. The standard binary was also launched twice with `--smoke`.
+Ten Node tests checked the presentation layer, including cancellation, overlapping commands, edits during saves and late predictions. The shared fixtures matched all five graph templates. The distribution check compared the inventory with the lockfile and checked the Windows notice index. The workflow passed `actionlint` locally.
+
+The built-in preview captured 144 frames across nine configurations. It exercised the five screens in English and Russian, both themes, creating a project, training two new experts, Auto Connect, undo and redo, model export and import, saving and reopening a project and comparing a graph with one classifier. The matrix covered 1366×768, 1920×1080 and 2560×1080 at 100%, 125% and 150% WebView zoom. These checks used real rendered content with isolated profiles and fixed test paths. They did not change Windows display settings, drive native file dialogs or test every mouse gesture. The About check verified the contact, the GPL text through its final section and the WebView2 bindings entry in the notices. The standard binary was also launched twice with `--smoke`.
 
 ## Separately installed local worker
 

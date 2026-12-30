@@ -29,13 +29,13 @@ Start with one question. Does a classifier that looks at spelling agree with one
 
 ## Quick start
 
-For an existing Windows GNU build, keep `HREN-Studio.exe` and `WebView2Loader.dll` together. Launch the executable. For a source build, install stable Rust and the tools for your Windows target, then run the following in the repository root.
+Extract `HREN-Studio-0.1.0-win64.zip` and run `HREN-Studio.exe` next to `WebView2Loader.dll`. The matching source archive is `hren-studio-0.1.0-source.zip`. To build from source, install stable Rust with Clippy and rustfmt and the tools for your Windows target. In PowerShell 7 run the following from the repository root.
 
-```sh
-cargo build --locked --release
+```powershell
+./scripts/check-windows.ps1 -Smoke
 ```
 
-Follow the [build guide](docs/build.md) for the GNU loader step and verification. To train on your own data, follow [Create an expert](docs/experts.md).
+The script stages the GNU loader and tests startup. See the [build guide](docs/build.md) for manual steps. To train on your own data, follow [Create an expert](docs/experts.md).
 
 ### Requirements
 
@@ -53,11 +53,13 @@ The desktop target is Windows 11 x64 with the Microsoft Edge WebView2 Runtime. A
 
 ## Measured locally
 
-On one Ryzen 5 2600 desktop, the release benchmark created and trained all three demo networks in **24.17 ms**. For 500 warm graph calls, the median was **0.118 ms** and the 95th percentile **0.132 ms**. All six illustrative prompts produced the expected top class. These checks cover a small synthetic example. They do not predict performance on your dataset. [Reproduce the measurements](docs/verification.md).
+On one Ryzen 5 2600 desktop, the release benchmark created and trained all three demo networks in **23.96 ms**. For 500 warm graph calls, the median was **0.118 ms** and the 95th percentile **0.126 ms**. All six illustrative prompts produced the expected top class. These checks cover a small synthetic example. They do not predict performance on your dataset. [Reproduce the measurements](docs/verification.md).
 
 ## Architecture and limits
 
 HREN stands for *Hierarchical Recurrent Expert Network*. The editable graph in this release is acyclic. Its built-in models are two-layer text classifiers with a 32-unit hidden layer. They run independently and exchange predictions. A keyword router selects a branch without a learned gate. There is no weight merging, shared hidden state or joint training in this graph. Adding parameter counts does not establish model quality.
+
+The desktop uses MVVM. The Rust service owns the networks and project files. A separate view model handles commands, edits and results. The [CI workflow](.github/workflows/ci.yml) tests the engine on Linux and checks Windows GNU and MSVC builds.
 
 A project holds up to 24 experts. Graph experts must use matching class labels. Import accepts the Studio classifier format. The included networks do not generate text. Local chat and multiple-choice inference appear only when a separate compatible Rust worker and licensed model files are configured.
 
