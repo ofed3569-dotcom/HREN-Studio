@@ -1,6 +1,6 @@
 # License inventory
 
-This inventory covers the dependency versions recorded in `Cargo.lock` for HREN Studio 0.1.0. It records declared terms and the evidence available locally on 30 December 2026. A package declaration alone does not establish that all rights for distributing the application or its binary have been cleared.
+This inventory covers the dependency versions recorded in `Cargo.lock` for HREN Studio 0.1.0. It records declared terms and the evidence checked on 30 December 2026. A package declaration alone does not establish that all rights for distributing the application or its binary have been cleared.
 
 ## Rust dependencies
 
@@ -20,7 +20,7 @@ The CSV columns `windows_runtime`, `windows_build`, `preview_runtime` and `previ
 
 The `declared_license` column preserves the exact manifest license field. The `license_expression` column gives its SPDX expression, including normalization of the legacy slash-separated alternatives `MIT/Apache-2.0` and `Unlicense/MIT`. `NOASSERTION` identifies licenses for which exact-version terms were unavailable locally. Each row also includes the Cargo.lock SHA-256 checksum, the evidence type and the presence of locally collected named license or notice files.
 
-The exact-version manifests were read from 113 crate archives, including all 87 Windows dependencies. Their SHA-256 values matched the checksums in Cargo.lock. For 152 other lockfile packages, the local sparse registry contained a record matching name, version and checksum but omitted the license field. Those rows remain `NOASSERTION`. No license has been inferred from a different version or from a package name. Completing the license inventory for other targets requires obtaining the corresponding manifests and notices.
+All 265 package manifests were read from crate archives whose SHA-256 digests matched Cargo.lock, including 178 dependencies outside the Windows build. No license was inferred from a package name. The MPL-2.0 packages in the inventory are outside this Windows target. Scope should be recomputed for a different platform or feature set.
 
 ### Windows dependency declarations
 
@@ -39,15 +39,20 @@ The exact-version manifests were read from 113 crate archives, including all 87 
 
 The combined expressions matter. `dpi` declares both Apache-2.0 and MIT and contains a separate `LICENSE-LIBM-MIT`. `unicode-ident` requires Unicode-3.0 in addition to the selected MIT or Apache-2.0 alternative. The ICU and related Unicode crates carry their own Unicode license texts and data notices. Tao and Wry include SPDX notice files, and Crossbeam includes a third-party license file. Preserve these upstream notices, copyright statements and applicable license terms when preparing a distributable product.
 
-The [notice index](../THIRD-PARTY-NOTICES.txt) maps each Windows package to its texts or upstream license URL. The 154 available named files from 84 packages were checked against the exact crate archives. Identical texts appear once. The result also includes notices for target-specific sources. Open Settings → About HREN Studio to read the bundled texts offline. The three missing standalone license texts are for `webview2-com` 0.39.1, `webview2-com-macros` 0.8.1 and `webview2-com-sys` 0.39.1. Their Cargo manifests declare MIT. The notice index links to the applicable source revisions. Obtain and verify those upstream statements before distributing binaries. The CSV records each gap.
+The [notice index](../THIRD-PARTY-NOTICES.txt) covers all 87 Windows packages. It includes 154 files from 84 crate archives and three mappings to the upstream MIT text for the remaining bindings. Identical texts appear once. The revisions recorded in the crates point to [webview2-com and webview2-com-sys](https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE) and [webview2-com-macros](https://github.com/wravery/webview2-rs/blob/dffa41a8a46d3f5565eefbff2de57d38d399f158/LICENSE). Both files were identical, with SHA-256 `0dcf41516e608bbcb6cdc5229feb7b86fe4a643b85e7df251133c93408fdac73`. Read these texts in Settings → About HREN Studio without a network connection.
 
-## Windows and Microsoft WebView2
+## Microsoft WebView2 on Windows
 
-The Windows app uses the WebView2 runtime and associated native loader. The `webview2-com-sys` 0.39.1 crate's local build script copies Microsoft `WebView2Loader.dll`, its import library, and `WebView2LoaderStatic.lib` for supported architectures into Cargo's build output. In `src/lib.rs`, it selects a dynamic loader link for non-MSVC targets, including the audited Windows GNU target, and a static loader link for MSVC targets. MIT metadata for the Rust bindings does not establish the terms of Microsoft's binaries or SDK.
+The Windows GNU build needs the x64 loader next to the executable. The distributed DLL is byte-identical to both x64 copies in [Microsoft.Web.WebView2 SDK 1.0.3800.47](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47). Its Authenticode signature was valid and identified Microsoft Corporation at verification time. The SDK manifest selects `LICENSE.txt`. For binary redistribution the SDK requires the copyright, terms and disclaimer to accompany the package, and restricts use of names for endorsement. Both `LICENSE.txt` and `NOTICE.txt` from the SDK are reproduced in the notice index and accompany the Windows package.
 
-The Microsoft loader DLL and its static and import libraries are outside the Rust-license assessment. Their separate redistribution terms were unavailable in the examined local crate. The source repository excludes those Microsoft binary files. The application requires an appropriately installed WebView2 runtime and compatible loader when used on Windows. The owner must determine the authorized deployment method and applicable Microsoft terms before shipping a loader or a binary containing the static loader. The MSVC build path has not been included in the audited GNU target.
+| File | SHA-256 |
+|---|---|
+| SDK .nupkg | `56c9f26bdd07916a2d1949fb58a5c7e434dfa1173577dca879206050c4e718db` |
+| x64 WebView2Loader.dll | `86545b66cdb0603bc26b626fb9ad610cb6e71f28d468f5ea66df23b03dda96d5` |
 
-System libraries, the Rust compiler and linker, and other external tools require separate consideration if any of their files are included in a release. The optional native inference worker and its model files, adapters, NVIDIA driver, CUDA, cuBLAS and related libraries are separately installed components. Their rights and redistribution terms are outside this lockfile inventory. See [local worker configuration](local-worker.md).
+The [WebView2 Runtime](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution) is a separate Windows component. The archive does not ship Edge, a fixed-version browser runtime or an installer. The MSVC toolchain uses a static loader. The packaged binary targets Windows GNU.
+
+The optional native inference worker, third-party model files, adapters, NVIDIA driver, CUDA and related libraries are separately installed and are outside the distribution. See [local worker configuration](local-worker.md).
 
 ## HREN Studio
 

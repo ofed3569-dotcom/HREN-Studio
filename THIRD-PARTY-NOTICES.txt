@@ -4,7 +4,8 @@ Third-party notices for the Windows x64 GNU build
 These components retain their own license terms and copyright notices.
 The numbers below refer to the full texts after the index. Identical texts
 are printed once. Build tools in the Cargo graph are listed for completeness.
-The Microsoft WebView2 Runtime and loader are separate Microsoft software.
+The Microsoft WebView2 Runtime is installed separately. The Windows GNU
+package includes the unmodified x64 WebView2 loader under the SDK terms.
 
 anyhow-1.0.105    MIT OR Apache-2.0
   [001] LICENSE-APACHE
@@ -184,56 +185,56 @@ version_check-0.9.5    MIT OR Apache-2.0
   [003] LICENSE-APACHE
   [048] LICENSE-MIT
 webview2-com-0.39.1    MIT
-  https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE
+  [049] webview2-rs/LICENSE @ edc2caf886175ccaebe86078c9cfe1ae2a187328
 webview2-com-macros-0.8.1    MIT
-  https://github.com/wravery/webview2-rs/blob/dffa41a8a46d3f5565eefbff2de57d38d399f158/LICENSE
+  [049] webview2-rs/LICENSE @ dffa41a8a46d3f5565eefbff2de57d38d399f158
 webview2-com-sys-0.39.1    MIT
-  https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE
+  [049] webview2-rs/LICENSE @ edc2caf886175ccaebe86078c9cfe1ae2a187328
 windows-0.62.2    MIT OR Apache-2.0
-  [049] license-apache-2.0
-  [050] license-mit
+  [050] license-apache-2.0
+  [051] license-mit
 windows-collections-0.3.2    MIT OR Apache-2.0
-  [049] license-apache-2.0
-  [050] license-mit
+  [050] license-apache-2.0
+  [051] license-mit
 windows-core-0.62.2    MIT OR Apache-2.0
-  [049] license-apache-2.0
-  [050] license-mit
+  [050] license-apache-2.0
+  [051] license-mit
 windows-future-0.3.2    MIT OR Apache-2.0
-  [049] license-apache-2.0
-  [050] license-mit
+  [050] license-apache-2.0
+  [051] license-mit
 windows-implement-0.60.2    MIT OR Apache-2.0
-  [049] license-apache-2.0
-  [050] license-mit
+  [050] license-apache-2.0
+  [051] license-mit
 windows-interface-0.59.3    MIT OR Apache-2.0
-  [049] license-apache-2.0
-  [050] license-mit
+  [050] license-apache-2.0
+  [051] license-mit
 windows-link-0.2.1    MIT OR Apache-2.0
-  [049] license-apache-2.0
-  [050] license-mit
+  [050] license-apache-2.0
+  [051] license-mit
 windows-numerics-0.3.1    MIT OR Apache-2.0
-  [049] license-apache-2.0
-  [050] license-mit
+  [050] license-apache-2.0
+  [051] license-mit
 windows-result-0.4.1    MIT OR Apache-2.0
-  [049] license-apache-2.0
-  [050] license-mit
+  [050] license-apache-2.0
+  [051] license-mit
 windows-strings-0.5.1    MIT OR Apache-2.0
-  [049] license-apache-2.0
-  [050] license-mit
+  [050] license-apache-2.0
+  [051] license-mit
 windows-sys-0.61.2    MIT OR Apache-2.0
-  [049] license-apache-2.0
-  [050] license-mit
+  [050] license-apache-2.0
+  [051] license-mit
 windows-threading-0.2.1    MIT OR Apache-2.0
-  [049] license-apache-2.0
-  [050] license-mit
+  [050] license-apache-2.0
+  [051] license-mit
 windows-version-0.1.7    MIT OR Apache-2.0
-  [049] license-apache-2.0
-  [050] license-mit
+  [050] license-apache-2.0
+  [051] license-mit
 writeable-0.6.4    Unicode-3.0
   [019] LICENSE
 wry-0.58.2    Apache-2.0 OR MIT
   [003] LICENSE-APACHE
-  [051] LICENSE-MIT
-  [052] LICENSE.spdx
+  [052] LICENSE-MIT
+  [053] LICENSE.spdx
 yoke-0.8.4    Unicode-3.0
   [019] LICENSE
 yoke-derive-0.8.4    Unicode-3.0
@@ -255,8 +256,13 @@ Rust standard library
   Copyright the Rust Project contributors. See the Rust toolchain copyright
   inventory for individual source files and third-party components.
   https://www.rust-lang.org/policies/licenses
-  [053] Apache-2.0
-  [054] GCC-exception-3.1
+  [054] Apache-2.0
+  [055] GCC-exception-3.1
+
+Microsoft.Web.WebView2 SDK 1.0.3800.47 — x64 WebView2Loader.dll
+  https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47
+  [056] LICENSE.txt
+  [057] NOTICE.txt
 
 [001]
 ----------------------------------------------------------------
@@ -3755,6 +3761,30 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 [049]
 ----------------------------------------------------------------
+MIT License
+
+Copyright (c) 2021 Bill Avery
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+[050]
+----------------------------------------------------------------
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
@@ -3957,7 +3987,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
    See the License for the specific language governing permissions and
    limitations under the License.
 
-[050]
+[051]
 ----------------------------------------------------------------
     MIT License
 
@@ -3981,7 +4011,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE
 
-[051]
+[052]
 ----------------------------------------------------------------
 MIT License
 
@@ -4005,7 +4035,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[052]
+[053]
 ----------------------------------------------------------------
 SPDXVersion: SPDX-2.1
 DataLicense: CC0-1.0
@@ -4028,7 +4058,7 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/wry.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/wry.git
 Creator: Person: Daniel Thompson-Yvetot
 
-[053]
+[054]
 ----------------------------------------------------------------
 Apache License
 Version 2.0, January 2004
@@ -4104,7 +4134,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-[054]
+[055]
 ----------------------------------------------------------------
 GCC RUNTIME LIBRARY EXCEPTION
 
@@ -4136,3 +4166,121 @@ You have permission to propagate a work of Target Code formed by combining the R
 2. No Weakening of GCC Copyleft.
 
 The availability of this Exception does not imply any general presumption that third-party software is unaffected by the copyleft requirements of the license of GCC.
+
+[056]
+----------------------------------------------------------------
+Copyright (C) Microsoft Corporation. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * The name of Microsoft Corporation, or the names of its contributors
+may not be used to endorse or promote products derived from this
+software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+[057]
+----------------------------------------------------------------
+NOTICES AND INFORMATION
+Do Not Translate or Localize
+
+This software incorporates material from third parties. Microsoft makes certain
+open source code available at https://3rdpartysource.microsoft.com, or you may
+send a check or money order for US $5.00, including the product name, the open
+source component name, and version number, to:
+
+Source Code Compliance Team
+Microsoft Corporation
+One Microsoft Way
+Redmond, WA 98052
+USA
+
+Notwithstanding any other terms, you may reverse engineer this software to the
+extent required to debug changes to any libraries licensed under the GNU Lesser
+General Public License.
+
+----------------------------------------------------------------
+
+Antlr3.Runtime 3.5.2-rc1 - BSD 3-Clause
+
+[The "BSD license"]
+Copyright (c) 2011 The ANTLR Project
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+ 1. Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+ 2. Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the distribution.
+ 3. Neither the name of the copyright holder nor the names of its
+    contributors may be used to endorse or promote products derived from
+    this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+---------------------------------------------------------
+
+---------------------------------------------------------
+
+StringTemplate4 4.0.9-rc1 - BSD 3-Clause
+
+[The "BSD license"]
+Copyright (c) 2011 The ANTLR Project
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+ 1. Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+ 2. Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the distribution.
+ 3. Neither the name of the copyright holder nor the names of its
+    contributors may be used to endorse or promote products derived from
+    this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+---------------------------------------------------------
