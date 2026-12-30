@@ -1,0 +1,141 @@
+// Copyright (c) 2026 me@olegfed.ru
+// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-HREN-Commercial
+
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {StudioViewModel, expertDraft, preset} from '../ui/view-model.mjs';
+import {createDesktopApi} from '../ui/desktop-api.mjs';
+import {createViews} from '../ui/views.mjs';
+
+const project = () => ({
+  project: {name: 'Inbox', graph: {nodes:[{id:1}], edges:[]}, experts: []}, recent: []
+});
+const result = () => ({result:{trace:[{id:1},{id:4}], probabilities:[.2,.8]}});
+function deferred() {
+  let resolve;
+  const promise = new Promise(done=>{resolve=done});
+  return {promise,resolve};
+}
+async function model(handle) {
+  const vm = new StudioViewModel((cmd,args)=>cmd==='new'?project():handle(cmd,args));
+  await vm.load('new',{},'hello');
+  return vm;
+}
+
+test('cancelled open preserves the current document and text', async () => {
+  const vm=await model(()=>null);
+  const old=vm.project;
+  assert.equal(await vm.load('open',{}),null);
+  assert.equal(vm.project,old);
+  assert.equal(vm.text,'hello');
+  assert.equal(vm.dirty,true);
+});
+
+test('save sends a snapshot and cannot erase a later edit', async () => {
+  const wait=deferred();
+  let payload;
+  const vm=await model((cmd,data)=>{payload=data;return wait.promise});
+  const saving=vm.save(true);
+  vm.project.graph.nodes[0].id=2;
+  wait.resolve(project());
+  await saving;
+  assert.equal(payload.graph.nodes[0].id,1);
+  assert.ok(payload.copy && vm.dirty);
+  await vm.save();
+  assert.equal(vm.dirty,false);
+});
+
+test('project commands serialize; a rejected request releases the lock', async () => {
+  const wait=deferred();
+  const vm=await model(cmd=>cmd==='save'?wait.promise:Promise.reject(Error('broken file')));
+  const saving=vm.save();
+  await assert.rejects(vm.load('demo'), /busy/);
+  wait.resolve(null);
+  await saving;
+  await assert.rejects(vm.load('open'),/broken file/);
+  assert.equal(vm.project.name,'Inbox');
+  assert.equal(await vm.save(),null);
+});
+
+test('graph and single-expert requests use different baseline semantics', async () => {
+  const commands=[];
+  const vm=await model((cmd,data)=>{commands.push([cmd,data]);return result()});
+  vm.setComparison('8');
+  await vm.predict('hello');
+  assert.equal(commands[0][1].single,null);
+  assert.equal(commands[0][1].compare,8);
+  assert.deepEqual(vm.active,[1,4]);
+  vm.selectSystem('4');
+  await vm.predict('hello');
+  assert.equal(commands[1][1].compare,null);
+  assert.equal(commands[1][1].single,4);
+  assert.deepEqual(vm.active,[]);
+  assert.equal(vm.previous.target,'graph');
+});
+
+test('stale predictions cannot be attributed to different text or a new graph', async () => {
+  for (const edit of [vm=>vm.setQuery('new'),vm=>vm.setComparison('4'),
+    vm=>vm.selectSystem('3'),vm=>vm.setGraph({nodes:[],edges:[]})]) {
+    const wait=deferred();
+    const vm=await model(()=>wait.promise);
+    const run=vm.predict('old');
+    edit(vm);
+    wait.resolve(result());
+    assert.equal(await run,null);
+    assert.equal(vm.output,null);
+    assert.deepEqual(vm.active,[]);
+  }
+});
+
+test('mutating an expert clears both the trace and the previous comparison', async () => {
+  const vm=await model(cmd=>cmd==='predict'?result():project());
+  await vm.predict('a');
+  await vm.predict('b');
+  assert.ok(vm.previous);
+  await vm.editExpert('duplicate',{id:4});
+  assert.equal(vm.output,null);
+  assert.equal(vm.previous,null);
+  assert.equal(vm.dirty,true);
+});
+
+test('editing a training draft does not mutate the committed config', () => {
+  const expert={name:'First',samples:10,config:preset('fast')};
+  const draft=expertDraft(expert);
+  draft.config.epochs=99;
+  assert.equal(expert.config.epochs,5);
+  assert.equal(draft.source,'current');
+  assert.equal(expertDraft().config.epochs,12);
+  assert.equal(preset('quality').epochs,32);
+});
+
+test('desktop API preserves cancellation and translates protocol errors', async () => {
+  const api=createDesktopApi(code=>'translated '+code,async (path,options)=>{
+    assert.equal(options.method,'POST');
+    assert.equal(options.headers['Content-Type'],'application/json');
+    return path==='/api/open'?{ok:true,json:async()=>({ok:null})}:
+      {ok:false,json:async()=>({error:'model'})};
+  });
+  assert.equal(await api.rpc('open'),null);
+  await assert.rejects(api.rpc('import'),/translated model/);
+});
+
+test('memory-only chat omits previous messages when the project changes', async () => {
+  const calls=[];
+  const vm=await model((cmd,data)=>{calls.push(data);return cmd==='chat'?{}:project()});
+  await vm.sendMessage('test',[],()=>({a:'yes',meta:''}));
+  await vm.sendMessage('another',['A','B'],()=>({a:'A',meta:''}));
+  assert.equal(calls[0].tokens,96);
+  assert.equal(calls[1].tokens,0);
+  assert.equal(calls[1].context,'test\nyes');
+  await vm.load('open',{});
+  assert.deepEqual(vm.chat,[]);
+});
+
+test('a screen can be rendered without a WebView or a running Rust process', () => {
+  const views=createViews({t:(_,ru)=>ru,button:(_key,label)=>label});
+  const state={recent:['example.hren'],recovery:true};
+  const html=views.home({state});
+  assert.match(html,/Создать проект/);
+  assert.match(html,/example.hren/);
+  assert.match(html,/контрольную точку/);
+});

@@ -1,0 +1,171 @@
+// Copyright (c) 2026 me@olegfed.ru
+// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-HREN-Commercial
+
+// Presentation state and commands. The Rust session owns weights and validation.
+// This module can run in Node without a DOM, WebView2 or a native process.
+export function preset(profile) {
+  const epochs = {fast: 5, balanced: 12, quality: 32}[profile];
+  if (!epochs) throw new RangeError('profile');
+  return {epochs, batch: 16, optimizer: 'adam', rate: .01, checkpoint: 0, accumulation: 1};
+}
+
+export function expertDraft(expert) {
+  return {
+    id: expert?.id, kind: expert?.kind ?? 'hybrid', name: expert?.name ?? '',
+    source: expert?.samples ? 'current' : 'example',
+    profile: expert ? 'custom' : 'balanced',
+    config: expert ? {...expert.config} : preset('balanced'),
+    csv: null
+  };
+}
+
+export class StudioViewModel {
+  state = {recent: []};
+  project = null;
+  dirty = false;
+  hw = {};
+  worker = {};
+  cuda = false;
+  text = '';
+  target = 'graph';
+  compare = '';
+  output = null;
+  previous = null;
+  active = [];
+  chat = [];
+  #revision = 0;
+  #request;
+  #pending = false;
+
+  constructor(request, busyMessage = () => 'busy') {
+    this.#request = request;
+    this.busyMessage = busyMessage;
+  }
+
+  async #exclusive(action) {
+    if (this.#pending) throw new Error(this.busyMessage());
+    this.#pending = true;
+    try {
+      return await action();
+    } finally {
+      this.#pending = false;
+    }
+  }
+
+  #adopt(state, dirty) {
+    this.state = state;
+    this.project = state.project;
+    this.dirty = dirty;
+    this.active = [];
+    this.output = null;
+    this.previous = null;
+    this.compare = '';
+    this.target = 'graph';
+    this.#revision++;
+  }
+
+  async initialize() {
+    this.#adopt(await this.#request('state'), false);
+  }
+
+  async detectHardware() {
+    const {hardware, worker} = await this.#request('hardware');
+    this.hw = hardware;
+    this.worker = worker;
+  }
+
+  async load(command, args, initialText = '') {
+    return this.#exclusive(async () => {
+      const state = await this.#request(command, args);
+      if (!state) return null;
+      this.#adopt(state, ['demo','new','recover'].includes(command));
+      this.text = initialText;
+      this.chat = [];
+      return state;
+    });
+  }
+
+  async save(copy = false) {
+    return this.#exclusive(async () => {
+      const snapshot = structuredClone(this.project.graph);
+      const saved = await this.#request('save', {graph: snapshot, copy});
+      if (saved) {
+        this.state = saved;
+        this.dirty = JSON.stringify(this.project.graph) !== JSON.stringify(snapshot);
+      }
+      return saved;
+    });
+  }
+
+  async editExpert(command, args) {
+    return this.#exclusive(async () => {
+      const result = await this.#request(command, {...args, graph: this.project.graph});
+      if (result) this.#adopt(result, true);
+      return result;
+    });
+  }
+
+  // Retain a baseline only while the project and its experts are unchanged.
+  #invalidate() {
+    if (this.output) this.previous = this.output;
+    this.output = null;
+    this.active = [];
+    this.#revision++;
+  }
+
+  setGraph(graph) {
+    this.#invalidate();
+    this.project.graph = graph;
+    this.dirty = true;
+  }
+
+  selectSystem(target) {
+    if (this.target !== target) this.#invalidate();
+    this.target = target;
+  }
+
+  setComparison(id) {
+    if (this.compare !== id) this.#invalidate();
+    this.compare = id;
+  }
+
+  setQuery(text) {
+    if (this.text !== text) this.#invalidate();
+    this.text = text;
+  }
+
+  async predict(text) {
+    return this.#exclusive(async () => {
+      this.setQuery(text);
+      const revision = this.#revision;
+      const {target, compare, project} = this;
+      const graphMode = target === 'graph';
+      const baseline = graphMode && compare ? Number(compare) : null;
+      const data = await this.#request('predict', {
+        text, graph: project.graph, single: graphMode ? null : Number(target), compare: baseline
+      });
+      // A late response cannot overwrite a subsequent edit or selection.
+      if (revision !== this.#revision) return null;
+      if (this.output) this.previous = this.output;
+      this.output = {...data, text, target, compare: baseline};
+      this.active = graphMode ? data.result.trace.map(step => step.id) : [];
+      return data;
+    });
+  }
+
+  async sendMessage(question, options, describe) {
+    return this.#exclusive(async () => {
+      const context = Array.from(this.chat.map(c => c.q + '\n' + c.a).join('\n')).slice(-7500).join('');
+      const cuda = this.cuda;
+      const result = await this.#request('chat', {
+        question, context, options, tokens: options.length ? 0 : 96, cuda
+      });
+      this.chat.push({q: question, ...describe(result, cuda)});
+      this.worker.loaded = true;
+    });
+  }
+
+  async release() {
+    this.worker = await this.#request('release');
+  }
+}

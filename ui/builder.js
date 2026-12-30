@@ -3,121 +3,11 @@
 
 (() => {
   'use strict';
-  const W = 170, H = 84, DX = 240, DY = 145;
-  const copy = value => JSON.parse(JSON.stringify(value));
-  const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
-  const port = e => e.port ?? 0;
-  const edgeKey = e => `${e.from}-${e.to}-${port(e)}`;
-  const nextId = graph => {
-    const ids = new Set(graph.nodes.map(n => n.id));
-    const next = Math.max(0, ...ids) + 1;
-    if (next <= 0xffffffff) return next;
-    let id = 1;
-    while (ids.has(id)) id++;
-    return id;
-  };
+  const graphModel = typeof module !== 'undefined' && module.exports
+    ? require('./graph-model.js')
+    : window.HrenGraphModel;
+  const { W, H, clamp, port, edgeKey, TEMPLATE_MINIMUMS, GraphModel } = graphModel;
 
-  function buildTemplate(type, experts) {
-    const graph = { nodes: [], edges: [] };
-    const minimum = { single: 1, sequential: 2, parallel: 2, routed: 2, hierarchical: 3 }[type];
-    if (!minimum || experts.length < minimum) return null;
-    function add(kind, col, y, extra = {}) {
-      const id = nextId(graph);
-      graph.nodes.push({ id, kind, x: col * DX, y, ...extra });
-      return id;
-    }
-    function link(from, to, p) { graph.edges.push(p === undefined ? { from, to } : { from, to, port: p }); }
-    if (type === 'single' || type === 'sequential') {
-      const chosen = type === 'single' ? experts.slice(0, 1) : experts;
-      let prev = add('input', 0, 0);
-      chosen.forEach((expert, i) => {
-        const node = add('expert', i + 1, 0, { expert: expert.id });
-        link(prev, node); prev = node;
-      });
-      link(prev, add('output', chosen.length + 1, 0));
-    } else if (type === 'routed') {
-      const input = add('input', 0, DY / 2);
-      const router = add('router', 1, DY / 2, { keyword: 'urgent' });
-      link(input, router);
-      const first = add('expert', 2, 0, { expert: experts[0].id });
-      const second = add('expert', 2, DY, { expert: experts[1].id });
-      link(router, first, 0); link(router, second, 1);
-      const combine = add('aggregate', 3, DY / 2, { mode: 'mean' });
-      link(first, combine); link(second, combine);
-      link(combine, add('output', 4, DY / 2));
-    } else {
-      const mid = (experts.length - 1) * DY / 2;
-      const input = add('input', 0, mid);
-      const leaves = experts.map((expert, i) => {
-        const id = add('expert', 1, i * DY, { expert: expert.id });
-        link(input, id); return id;
-      });
-      if (type === 'hierarchical') {
-        const split = Math.max(2, Math.ceil(leaves.length / 2));
-        const group = add('aggregate', 2, (split - 1) * DY / 2, { mode: 'mean' });
-        leaves.slice(0, split).forEach(id => link(id, group));
-        const final = add('aggregate', 3, mid, { mode: 'mean' });
-        link(group, final); leaves.slice(split).forEach(id => link(id, final));
-        link(final, add('output', 4, mid));
-      } else {
-        const combine = add('aggregate', 2, mid, { mode: 'mean' });
-        leaves.forEach(id => link(id, combine));
-        link(combine, add('output', 3, mid));
-      }
-    }
-    return graph;
-  }
-  function arrangeGraph(graph) {
-    const result = copy(graph);
-    const depth = new Map(), degree = new Map(result.nodes.map(n => [n.id, 0]));
-    const children = new Map(result.nodes.map(n => [n.id, []]));
-    for (const e of result.edges) {
-      if (!degree.has(e.from) || !degree.has(e.to)) continue;
-      degree.set(e.to, degree.get(e.to) + 1); children.get(e.from).push(e.to);
-    }
-    const queue = result.nodes.filter(n => degree.get(n.id) === 0).map(n => n.id);
-    for (const id of queue) {
-      const level = depth.get(id) ?? 0;
-      depth.set(id, level);
-      for (const child of children.get(id)) {
-        depth.set(child, Math.max(depth.get(child) ?? 0, level + 1));
-        degree.set(child, degree.get(child) - 1);
-        if (degree.get(child) === 0) queue.push(child);
-      }
-    }
-    const columns = new Map();
-    for (const n of result.nodes) {
-      const level = depth.get(n.id) ?? 0;
-      if (!columns.has(level)) columns.set(level, []);
-      columns.get(level).push(n);
-    }
-    const maxRows = Math.max(1, ...[...columns.values()].map(col => col.length));
-    for (const [level, nodes] of columns) {
-      nodes.sort((a, b) => a.y - b.y || a.id - b.id);
-      nodes.forEach((n, i) => { n.x = level * DX; n.y = (i + (maxRows - nodes.length) / 2) * DY; });
-    }
-    return result;
-  }
-  function connectionIssue(graph, fromId, toId, p = 0) {
-    const from = graph.nodes.find(n => n.id === fromId), to = graph.nodes.find(n => n.id === toId);
-    if (!from || !to || fromId === toId) return 'self';
-    const raw = from.kind === 'input' || from.kind === 'router';
-    const prediction = from.kind === 'expert' || from.kind === 'aggregate';
-    if (!(raw && ['expert', 'router'].includes(to.kind)) &&
-        !(prediction && ['expert', 'aggregate', 'output'].includes(to.kind))) return 'types';
-    if (graph.edges.some(e => e.from === fromId && e.to === toId && port(e) === p)) return 'duplicate';
-    if (to.kind !== 'aggregate' && graph.edges.some(e => e.to === toId)) return 'incoming';
-    if (from.kind === 'router' && graph.edges.some(e => e.from === fromId && port(e) === p)) return 'branch';
-    if (graph.edges.length >= 256) return 'limit';
-    const seen = new Set([toId]), queue = [toId];
-    for (const id of queue) {
-      for (const e of graph.edges.filter(e => e.from === id)) {
-        if (e.to === fromId) return 'cycle';
-        if (!seen.has(e.to)) { seen.add(e.to); queue.push(e.to); }
-      }
-    }
-    return null;
-  }
   const glyphs = {
     input: '<path d="M4 12h14m-5-5 5 5-5 5M5 5H3v14h2"/>',
     output: '<path d="M3 12h13m-5-5 5 5-5 5M19 5h2v14h-2"/>',
@@ -146,14 +36,13 @@
 
   function mountBuilder(root, api) {
     const { tr, escape: esc, project } = api;
-    let graph = copy(project.graph || { nodes: [], edges: [] });
     const experts = project.experts || [];
+    const model = new GraphModel(project.graph || { nodes: [], edges: [] }, experts);
     let active = new Set(api.active || []);
     let selected = null, edgeSelected = null, drag = null, openMenu = null;
     let camera = { x: 0, y: 0, scale: 1 };
     let disposed = false, checkVersion = 0, checkTimer, status = 'checking', validationMessage = '';
-    const history = [], future = [];
-    const findNode = id => graph.nodes.find(n => n.id === id);
+    const findNode = id => model.findNode(id);
     const findExpert = id => experts.find(e => e.id === id);
     const t = (en, ru) => esc(tr(en, ru));
     const kindNames = {
@@ -161,12 +50,12 @@
       aggregate: tr('Aggregate', 'Агрегатор'), output: tr('Output', 'Выход')
     };
     const templates = [
-      ['single', tr('Single expert', 'Один эксперт'), tr('Input → expert → output', 'Вход → эксперт → выход'), 1],
-      ['sequential', tr('Sequential', 'Последовательно'), tr('Refine previous predictions', 'Уточнение предыдущих прогнозов'), 2],
-      ['parallel', tr('Parallel ensemble', 'Параллельный ансамбль'), tr('Combine independent predictions', 'Объединение независимых прогнозов'), 2],
-      ['routed', tr('Routed', 'С маршрутизацией'), tr('Choose between two experts by keyword', 'Выбор из двух экспертов по ключевому слову'), 2],
-      ['hierarchical', tr('Hierarchical', 'Иерархический'), tr('Combine through nested aggregates', 'Объединение через вложенные агрегаторы'), 3]
-    ];
+      ['single', tr('Single expert', 'Один эксперт'), tr('Input → expert → output', 'Вход → эксперт → выход')],
+      ['sequential', tr('Sequential', 'Последовательно'), tr('Refine previous predictions', 'Уточнение предыдущих прогнозов')],
+      ['parallel', tr('Parallel ensemble', 'Параллельный ансамбль'), tr('Combine independent predictions', 'Объединение независимых прогнозов')],
+      ['routed', tr('Routed', 'С маршрутизацией'), tr('Choose between two experts by keyword', 'Выбор из двух экспертов по ключевому слову')],
+      ['hierarchical', tr('Hierarchical', 'Иерархический'), tr('Combine through nested aggregates', 'Объединение через вложенные агрегаторы')]
+    ].map(([name, title, description]) => [name, title, description, TEMPLATE_MINIMUMS[name]]);
     function tool(action, glyph, en, ru, label = false) {
       const title = t(en, ru);
       return `<button type="button" class="ghost hb-tool ${label ? 'hb-labeled' : 'hb-icon-only'}" data-hb-action="${action}" title="${title}" aria-label="${title}">${icon(glyph)}${label ? `<span>${title}</span>` : ''}</button>`;
@@ -211,10 +100,10 @@
     function fit() {
       const width = stage.clientWidth, height = stage.clientHeight;
       if (!width || !height) return;
-      if (!graph.nodes.length) camera = { x: width / 2, y: height / 2, scale: 1 };
+      const bounds = model.bounds();
+      if (!bounds) camera = { x: width / 2, y: height / 2, scale: 1 };
       else {
-        const left = Math.min(...graph.nodes.map(n => n.x)), right = Math.max(...graph.nodes.map(n => n.x + W));
-        const top = Math.min(...graph.nodes.map(n => n.y)), bottom = Math.max(...graph.nodes.map(n => n.y + H));
+        const { left, right, top, bottom } = bounds;
         const scale = clamp(Math.min((width - 72) / (right - left), (height - 92) / (bottom - top), 1.32), 0.1, 2.5);
         camera = { scale, x: (width - (left + right) * scale) / 2, y: (height - (top + bottom) * scale) / 2 };
       }
@@ -237,7 +126,7 @@
       return `M ${a.x} ${a.y} C ${a.x + bend} ${a.y}, ${b.x - bend} ${b.y}, ${b.x} ${b.y}`;
     }
     function renderEdges() {
-      wires.innerHTML = graph.edges.map(e => {
+      wires.innerHTML = model.graph.edges.map(e => {
         const from = findNode(e.from), to = findNode(e.to);
         if (!from || !to) return '';
         const d = pathBetween(anchor(from, 'out', port(e)), anchor(to, 'in'));
@@ -267,24 +156,24 @@
       return node.kind === 'expert' ? findExpert(node.expert)?.name || tr('Missing expert', 'Эксперт не найден') : kindNames[node.kind] || node.kind;
     }
     function portMarkup(node, dir, p = 0) {
-      const connected = graph.edges.some(e => dir === 'in' ? e.to === node.id : e.from === node.id && port(e) === p);
+      const connected = model.graph.edges.some(e => dir === 'in' ? e.to === node.id : e.from === node.id && port(e) === p);
       const name = dir === 'in' ? tr('Input port', 'Входной порт') : node.kind === 'router' ? (p === 0 ? tr('Match', 'Совпадение') : tr('Otherwise', 'Иначе')) : tr('Output port', 'Выходной порт');
       return `<button type="button" tabindex="-1" data-hb-port="${dir}" data-hb-p="${p}" data-hb-id="${node.id}" class="hb-port hb-port-${dir} ${connected ? 'hb-port-connected' : ''} ${node.kind === 'router' && dir === 'out' ? `hb-port-branch-${p}` : ''}" title="${esc(name)}" aria-label="${esc(name)}"></button>`;
     }
     function renderNodes() {
-      nodes.innerHTML = graph.nodes.map(node => {
+      nodes.innerHTML = model.graph.nodes.map(node => {
         const isSelected = selected === node.id, isActive = active.has(node.id);
         const title = esc(nodeName(node)), subtitle = esc(nodeSub(node));
         return `<article data-hb-node="${node.id}" class="hb-node hb-node-${node.kind} ${isSelected ? 'hb-node-selected' : ''} ${isActive ? 'hb-node-active' : ''}" style="left:${node.x}px;top:${node.y}px" role="button" tabindex="0" aria-label="${title}" aria-pressed="${isSelected}">
           <div class="hb-node-main"><div class="hb-node-icon">${icon(node.kind)}</div><div class="hb-node-text"><div class="hb-node-name" title="${title}">${title}</div><div class="hb-node-sub" title="${subtitle}">${subtitle}</div></div></div>
-          <div class="hb-node-foot"><span>${node.kind==='expert'? (findExpert(node.expert)?.remaining ? t('Paused','Пауза') : t('Trained','Обучен')) : (graph.edges.some(e=>e.from===node.id||e.to===node.id)?t('Connected','Подключён'):t('Unconnected','Нет связи'))}</span>${isActive ? `<span class="hb-node-ran">${icon('check')}${t('Active', 'Активен')}</span>` : ''}</div>
+          <div class="hb-node-foot"><span>${node.kind==='expert'? (findExpert(node.expert)?.remaining ? t('Paused','Пауза') : t('Trained','Обучен')) : (model.graph.edges.some(e=>e.from===node.id||e.to===node.id)?t('Connected','Подключён'):t('Unconnected','Нет связи'))}</span>${isActive ? `<span class="hb-node-ran">${icon('check')}${t('Active', 'Активен')}</span>` : ''}</div>
           ${node.kind === 'input' ? '' : portMarkup(node, 'in')}${node.kind === 'output' ? '' : portMarkup(node, 'out')}
           ${node.kind === 'router' ? `${portMarkup(node, 'out', 1)}<span class="hb-branch-label hb-branch-match">${t('Yes', 'Да')}</span><span class="hb-branch-label hb-branch-else">${t('No', 'Нет')}</span>` : ''}
         </article>`;
       }).join('');
     }
     function renderEmpty() {
-      empty.hidden = graph.nodes.length > 0;
+      empty.hidden = model.graph.nodes.length > 0;
       if (!empty.hidden) empty.innerHTML = `<div class="hb-empty-icon">${icon('graph')}</div><h2>${t('Build your first graph', 'Соберите первый граф')}</h2><p>${t('Connect the input, expert models and output. Start from a template or add nodes yourself.', 'Соедините вход, модели экспертов и выход. Выберите шаблон или добавьте узлы вручную.')}</p><button type="button" class="ghost hb-tool hb-empty-action" data-hb-action="templates">${icon('templates')}${t('Choose template', 'Выбрать шаблон')}</button>`;
     }
     function propertyHeading(glyph, name, sub) {
@@ -292,7 +181,7 @@
     }
     function propertyRow(name, value) { return `<div class="hb-detail"><span>${esc(name)}</span><strong>${esc(String(value))}</strong></div>`; }
     function renderInspector() {
-      const node = findNode(selected), edge = graph.edges.find(e => edgeKey(e) === edgeSelected);
+      const node = findNode(selected), edge = model.findEdge(edgeSelected);
       const heading = `<div class="hb-inspector-head"><strong>${t('Properties', 'Свойства')}</strong>${tool('inspector', 'close', 'Hide properties', 'Скрыть свойства')}</div>`;
       if (edge) {
         const from = findNode(edge.from), to = findNode(edge.to);
@@ -300,7 +189,7 @@
         return;
       }
       if (!node) {
-        inspector.innerHTML = `${heading}<div class="hb-inspector-overview"><div class="hb-overview-icon">${icon('graph')}</div><h3>${t('Graph overview', 'Обзор графа')}</h3><p>${t('Select a node or connection to edit its properties.', 'Выберите узел или связь, чтобы изменить свойства.')}</p><div class="hb-summary">${propertyRow(tr('Nodes', 'Узлы'), graph.nodes.length)}${propertyRow(tr('Experts', 'Эксперты'), graph.nodes.filter(n => n.kind === 'expert').length)}${propertyRow(tr('Connections', 'Связи'), graph.edges.length)}</div><div class="hb-help"><strong>${t('Editing the graph', 'Редактирование графа')}</strong><p>${t('Drag an output port to an input port to connect nodes. Select a connection and press Delete to remove it.', 'Перетащите выходной порт к входному, чтобы соединить узлы. Для удаления выберите связь и нажмите Delete.')}</p></div></div>`;
+        inspector.innerHTML = `${heading}<div class="hb-inspector-overview"><div class="hb-overview-icon">${icon('graph')}</div><h3>${t('Graph overview', 'Обзор графа')}</h3><p>${t('Select a node or connection to edit its properties.', 'Выберите узел или связь, чтобы изменить свойства.')}</p><div class="hb-summary">${propertyRow(tr('Nodes', 'Узлы'), model.graph.nodes.length)}${propertyRow(tr('Experts', 'Эксперты'), model.graph.nodes.filter(n => n.kind === 'expert').length)}${propertyRow(tr('Connections', 'Связи'), model.graph.edges.length)}</div><div class="hb-help"><strong>${t('Editing the graph', 'Редактирование графа')}</strong><p>${t('Drag an output port to an input port to connect nodes. Select a connection and press Delete to remove it.', 'Перетащите выходной порт к входному, чтобы соединить узлы. Для удаления выберите связь и нажмите Delete.')}</p></div></div>`;
         return;
       }
       const descriptions = {
@@ -313,21 +202,20 @@
       let fields = '';
       if (node.kind === 'expert') {
         const expert = findExpert(node.expert);
-        const occupied = new Set(graph.nodes.filter(n => n.id !== node.id && n.kind === 'expert').map(n => n.expert));
-        fields = `<label class="hb-field">${t('Expert model', 'Модель эксперта')}<select data-hb-field="expert">${!expert ? `<option value="" disabled selected>${t('Choose expert', 'Выберите эксперта')}</option>` : ''}${experts.map(e => `<option value="${e.id}" ${node.expert === e.id ? 'selected' : ''} ${occupied.has(e.id) ? 'disabled' : ''}>${esc(e.name)}</option>`).join('')}</select></label>`;
+        fields = `<label class="hb-field">${t('Expert model', 'Модель эксперта')}<select data-hb-field="expert">${!expert ? `<option value="" disabled selected>${t('Choose expert', 'Выберите эксперта')}</option>` : ''}${experts.map(e => `<option value="${e.id}" ${node.expert === e.id ? 'selected' : ''} ${!model.expertAvailable(e.id, node.id) ? 'disabled' : ''}>${esc(e.name)}</option>`).join('')}</select></label>`;
         if (expert) fields += `<div class="hb-summary">${propertyRow(tr('Features', 'Признаки'), api.kindName(expert.kind))}${propertyRow(tr('Parameters', 'Параметры'), Number(expert.params || 0).toLocaleString())}${propertyRow(tr('Classes', 'Классы'), (expert.labels || []).length)}</div>`;
       } else if (node.kind === 'router') {
         fields = `<label class="hb-field">${t('Keyword', 'Ключевое слово')}<input data-hb-field="keyword" value="${esc(node.keyword || '')}" placeholder="${t('Enter keyword', 'Введите слово')}"/></label><p class="hb-field-note">${t('Matches a substring without regard to case.', 'Ищет подстроку без учёта регистра.')}</p><div class="hb-branches"><div><i></i>${t('Keyword found', 'Есть совпадение')}</div><div><i></i>${t('Otherwise', 'Иначе')}</div></div>`;
       } else if (node.kind === 'aggregate') {
         fields = `<label class="hb-field">${t('Aggregation mode', 'Режим агрегации')}<select data-hb-field="mode"><option value="mean" ${node.mode !== 'vote' ? 'selected' : ''}>${t('Mean score', 'Усреднение')}</option><option value="vote" ${node.mode === 'vote' ? 'selected' : ''}>${t('Majority vote', 'Голосование')}</option></select></label>`;
       }
-      inspector.innerHTML = `${heading}${propertyHeading(node.kind, nodeName(node), node.kind === 'expert' ? kindNames[node.kind] : '')}<div class="hb-field-area"><p class="hb-node-description">${esc(descriptions[node.kind] || '')}</p>${fields}<div class="hb-inspect-links">${propertyRow(tr('Inputs', 'Входы'), graph.edges.filter(e => e.to === node.id).length)}${propertyRow(tr('Outputs', 'Выходы'), graph.edges.filter(e => e.from === node.id).length)}</div><button class="ghost hb-delete" type="button" data-hb-action="delete">${icon('trash')}${t('Remove node', 'Удалить узел')}</button></div>`;
+      inspector.innerHTML = `${heading}${propertyHeading(node.kind, nodeName(node), node.kind === 'expert' ? kindNames[node.kind] : '')}<div class="hb-field-area"><p class="hb-node-description">${esc(descriptions[node.kind] || '')}</p>${fields}<div class="hb-inspect-links">${propertyRow(tr('Inputs', 'Входы'), model.graph.edges.filter(e => e.to === node.id).length)}${propertyRow(tr('Outputs', 'Выходы'), model.graph.edges.filter(e => e.from === node.id).length)}</div><button class="ghost hb-delete" type="button" data-hb-action="delete">${icon('trash')}${t('Remove node', 'Удалить узел')}</button></div>`;
     }
     function updateCounts() {
-      app.querySelector('.hb-count').textContent = `${graph.nodes.length} ${tr('nodes', 'узл.')} · ${graph.edges.length} ${tr('links', 'св.')}`;
+      app.querySelector('.hb-count').textContent = `${model.graph.nodes.length} ${tr('nodes', 'узл.')} · ${model.graph.edges.length} ${tr('links', 'св.')}`;
       app.querySelector('.hb-footer-count').textContent = `${experts.length} ${tr('experts available', 'доступных экспертов')}`;
-      button('undo').disabled = history.length === 0; button('redo').disabled = future.length === 0;
-      button('arrange').disabled = graph.nodes.length < 2; button('auto').disabled = experts.length === 0;
+      button('undo').disabled = !model.canUndo; button('redo').disabled = !model.canRedo;
+      button('arrange').disabled = model.graph.nodes.length < 2; button('auto').disabled = experts.length === 0;
     }
     function updateStatus() {
       const el = app.querySelector('.hb-validation');
@@ -344,7 +232,7 @@
       status = 'checking'; updateStatus();
       checkTimer = setTimeout(async () => {
         try {
-          const issue = await api.validate(copy(graph));
+          const issue = await api.validate(model.snapshot());
           if (disposed || version !== checkVersion) return;
           validationMessage = issue || '';
         } catch (error) {
@@ -354,21 +242,13 @@
         status = validationMessage ? 'invalid' : 'ready'; updateStatus();
       }, 120);
     }
-    function commit(before = null, keepInspector = false) {
-      if (before) {
-        if (JSON.stringify(before) === JSON.stringify(graph)) return false;
-        history.push(before);
-        if (history.length > 60) history.shift();
-        future.length = 0;
-      }
+    function publish(keepInspector = false) {
       active = new Set();
-      api.change(copy(graph));
+      api.change(model.snapshot());
       if (keepInspector) { renderNodes(); renderEdges(); updateCounts(); }
       else refresh();
       scheduleValidation();
-      return true;
     }
-    function mutate(fn) { const before = copy(graph); fn(); return commit(before); }
     function chooseNode(id) { selected = id; edgeSelected = null; syncSelection(); }
     function chooseEdge(key) { revealProperties(); edgeSelected = key; selected = null; syncSelection(); }
     function syncSelection() {
@@ -397,75 +277,61 @@
       if (type === 'templates') {
         items = `<div class="hb-menu-title">${t('Graph templates', 'Шаблоны графа')}</div>${templates.map(([name, title, description, min]) => `<button type="button" class="hb-menu-item" data-hb-template="${name}" ${experts.length < min ? 'disabled' : ''}><div class="hb-menu-icon">${icon(name === 'routed' ? 'router' : name === 'parallel' ? 'aggregate' : name === 'hierarchical' ? 'arrange' : 'connect')}</div><span><strong>${esc(title)}</strong><small>${esc(description)}${experts.length < min ? ` · ${t('Requires', 'Нужно экспертов')} ${min}` : ''}</small></span></button>`).join('')}`;
       } else {
-        const has = kind => graph.nodes.some(n => n.kind === kind);
-        const used = new Set(graph.nodes.filter(n => n.kind === 'expert').map(n => n.expert));
-        items = `<div class="hb-menu-title">${t('Structure', 'Структура')}</div><div class="hb-menu-grid">${['input', 'output', 'router', 'aggregate'].map(kind => `<button type="button" class="hb-menu-item" data-hb-kind="${kind}" ${['input', 'output'].includes(kind) && has(kind) ? 'disabled' : ''}><div class="hb-menu-icon">${icon(kind)}</div><strong>${esc(kindNames[kind])}</strong></button>`).join('')}</div><div class="hb-menu-title">${t('Expert models', 'Модели экспертов')}</div>${experts.map(expert => `<button type="button" class="hb-menu-item" data-hb-expert="${expert.id}" ${used.has(expert.id) ? 'disabled' : ''}><div class="hb-menu-icon">${icon('expert')}</div><span><strong>${esc(expert.name)}</strong><small>${esc(api.kindName(expert.kind))}${used.has(expert.id) ? ` · ${t('on canvas', 'на графе')}` : ''}</small></span></button>`).join('')}<button class="hb-menu-item hb-create-expert" type="button" data-hb-action="new-expert">${icon('plus')}<strong>${t('Create expert', 'Создать эксперта')}</strong></button>`;
+        items = `<div class="hb-menu-title">${t('Structure', 'Структура')}</div><div class="hb-menu-grid">${['input', 'output', 'router', 'aggregate'].map(kind => `<button type="button" class="hb-menu-item" data-hb-kind="${kind}" ${model.addNodeIssue(kind) ? 'disabled' : ''}><div class="hb-menu-icon">${icon(kind)}</div><strong>${esc(kindNames[kind])}</strong></button>`).join('')}</div><div class="hb-menu-title">${t('Expert models', 'Модели экспертов')}</div>${experts.map(expert => `<button type="button" class="hb-menu-item" data-hb-expert="${expert.id}" ${model.addNodeIssue('expert', expert.id) ? 'disabled' : ''}><div class="hb-menu-icon">${icon('expert')}</div><span><strong>${esc(expert.name)}</strong><small>${esc(api.kindName(expert.kind))}${!model.expertAvailable(expert.id) ? ` · ${t('on canvas', 'на графе')}` : ''}</small></span></button>`).join('')}<button class="hb-menu-item hb-create-expert" type="button" data-hb-action="new-expert">${icon('plus')}<strong>${t('Create expert', 'Создать эксперта')}</strong></button>`;
       }
       menuLayer.innerHTML = `<div class="hb-menu" role="menu">${items}</div>`;
       menuPosition(menuLayer.firstElementChild, trigger);
     }
-    function pool(minimum = 1) {
-      const used = graph.nodes.filter(n => n.kind === 'expert').map(n => findExpert(n.expert)).filter(Boolean);
-      if (!used.length) return experts;
-      if (used.length >= minimum) return used;
-      return [...used, ...experts.filter(e => !used.some(u => u.id === e.id))];
-    }
     async function applyTemplate(name) {
-      const template = templates.find(item => item[0] === name);
-      const replacement = buildTemplate(name, pool(template?.[3] || 1));
-      if (name==='routed' && replacement) replacement.nodes.find(n=>n.kind==='router').keyword=tr('urgent','срочно');
+      const replacement = model.template(name, tr('urgent', 'срочно'));
       closeMenu();
       if (!replacement) { api.notify(tr('Add more expert models first.', 'Сначала добавьте модели экспертов.')); return; }
-      if (graph.nodes.length && !(await api.confirm(tr('Replace the current graph with this template?', 'Заменить текущий граф выбранным шаблоном?')))) return;
+      if (model.graph.nodes.length && !(await api.confirm(tr('Replace the current graph with this template?', 'Заменить текущий граф выбранным шаблоном?')))) return;
       if (disposed) return;
-      mutate(() => { graph = replacement; selected = null; edgeSelected = null; }); fit();
+      selected = null; edgeSelected = null;
+      if (model.replace(replacement)) publish();
+      else refresh();
+      fit();
     }
     function autoConnect() {
-      const included = pool();
-      const replacement = buildTemplate(included.length === 1 ? 'single' : 'parallel', included);
-      if (!replacement) return;
-      mutate(() => { graph = replacement; selected = null; edgeSelected = null; }); fit();
+      if (!experts.length) return;
+      selected = null; edgeSelected = null;
+      if (model.autoConnect()) publish();
+      else refresh();
+      fit();
       api.notify(tr('Expert models connected', 'Модели экспертов соединены'));
     }
     function addNode(kind, expertId) {
-      if (graph.nodes.length >= 96) {
-        api.notify(tr('The graph can contain up to 96 nodes.', 'В графе может быть до 96 узлов.'));
-        return;
-      }
       const rect = stage.getBoundingClientRect();
       const center = at(rect.left + stage.clientWidth / 2, rect.top + stage.clientHeight / 2);
-      let x = clamp(Math.round((center.x - W / 2) / 10) * 10, -100000, 95000);
-      let y = clamp(Math.round((center.y - H / 2) / 10) * 10, -100000, 95000);
-      while (graph.nodes.some(n => Math.abs(n.x - x) < W + 16 && Math.abs(n.y - y) < H + 16)) { x += 35; y += 40; }
-      const node = { id: nextId(graph), kind, x, y };
-      if (kind === 'expert') node.expert = expertId;
-      if (kind === 'router') node.keyword = tr('urgent','срочно');
-      if (kind === 'aggregate') node.mode = 'mean';
-      mutate(() => { graph.nodes.push(node); selected = node.id; edgeSelected = null; });
+      const result = model.addNode(kind, expertId, center, tr('urgent', 'срочно'));
+      if (result.issue) { api.notify(issues[result.issue]); return; }
+      if (!result.node) return;
+      selected = result.node.id; edgeSelected = null;
+      publish();
+      const { x, y } = result.node;
       if (camera.x + (x + W) * camera.scale + 20 > stage.clientWidth ||
           camera.y + (y + H) * camera.scale + 20 > stage.clientHeight) fit();
     }
     function removeSelection() {
-      if (selected !== null) mutate(() => {
-        graph.nodes = graph.nodes.filter(n => n.id !== selected);
-        graph.edges = graph.edges.filter(e => e.from !== selected && e.to !== selected);
-        selected = null;
-      });
-      else if (edgeSelected !== null) mutate(() => { graph.edges = graph.edges.filter(e => edgeKey(e) !== edgeSelected); edgeSelected = null; });
+      if (selected !== null && model.removeNode(selected)) {
+        selected = null; publish();
+      } else if (edgeSelected !== null && model.removeEdge(edgeSelected)) {
+        edgeSelected = null; publish();
+      }
     }
     function stepHistory(backwards) {
-      const source = backwards ? history : future, target = backwards ? future : history;
-      if (!source.length) return;
-      target.push(copy(graph)); graph = source.pop(); selected = findNode(selected)?.id ?? null;
-      if (!graph.edges.some(e => edgeKey(e) === edgeSelected)) edgeSelected = null;
-      commit();
+      if (!model.stepHistory(backwards)) return;
+      selected = findNode(selected)?.id ?? null;
+      if (!model.findEdge(edgeSelected)) edgeSelected = null;
+      publish();
     }
     function action(name) {
       switch (name) {
         case 'templates': case 'add-menu': openPopover(name); break;
         case 'new-expert': closeMenu(); api.add(); break;
         case 'auto': autoConnect(); break;
-        case 'arrange': mutate(() => { graph = arrangeGraph(graph); }); fit(); break;
+        case 'arrange': if (model.arrange()) publish(); fit(); break;
         case 'undo': stepHistory(true); break;
         case 'redo': stepHistory(false); break;
         case 'delete': removeSelection(); break;
@@ -492,17 +358,16 @@
       const field = event.target.dataset.hbField, node = findNode(selected);
       if (!field || !node) return;
       const value = field === 'expert' ? Number(event.target.value) : event.target.value;
-      if (field === 'keyword' && new TextEncoder().encode(value).length > 512) {
-        api.notify(tr('The keyword is too long.', 'Слишком длинное ключевое слово.'));
-        event.target.value = node.keyword || '';
+      const { changed, issue } = model.setNodeField(node.id, field, value);
+      if (issue) {
+        api.notify(issues[issue]);
+        event.target.value = node[field] ?? '';
         return;
       }
-      const before = copy(graph);
-      node[field] = value;
-      commit(before, field === 'keyword');
+      if (changed) publish(field === 'keyword');
     }
     function pointerDown(event) {
-      if (event.button !== 0 && event.button !== 1) return;
+      if (drag || (event.button !== 0 && event.button !== 1)) return;
       if (event.target.closest('.hb-zoom, .hb-empty-action')) return;
       closeMenu();
       if (document.activeElement?.matches('[data-hb-field="keyword"]')) document.activeElement.blur();
@@ -514,7 +379,8 @@
       } else if (event.button === 0 && node) {
         const id = +node.dataset.hbNode; chooseNode(id);
         const n = findNode(id);
-        drag = { type: 'node', id, x: n.x, y: n.y, screenX: event.clientX, screenY: event.clientY, before: copy(graph), pointer: event.pointerId };
+        if (!model.beginMove(id)) return;
+        drag = { type: 'node', id, x: n.x, y: n.y, screenX: event.clientX, screenY: event.clientY, pointer: event.pointerId };
       } else if (event.button === 0 && edge) {
         chooseEdge(edge.dataset.hbEdge); stage.focus({ preventScroll: true }); event.preventDefault(); return;
       } else {
@@ -529,11 +395,11 @@
       if (drag.type === 'pan') {
         camera.x = drag.x + event.clientX - drag.screenX; camera.y = drag.y + event.clientY - drag.screenY; updateCamera();
       } else if (drag.type === 'node') {
-        const n = findNode(drag.id), dx = event.clientX - drag.screenX, dy = event.clientY - drag.screenY;
+        const dx = event.clientX - drag.screenX, dy = event.clientY - drag.screenY;
         if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 3) return;
         drag.moved = true;
-        n.x = clamp(Math.round(drag.x + dx / camera.scale), -100000, 100000);
-        n.y = clamp(Math.round(drag.y + dy / camera.scale), -100000, 100000);
+        const n = model.previewMove(drag.x + dx / camera.scale, drag.y + dy / camera.scale);
+        if (!n) return;
         const el = nodes.querySelector(`[data-hb-node="${n.id}"]`);
         el.style.left = `${n.x}px`; el.style.top = `${n.y}px`; renderEdges();
       } else if (drag.type === 'link') {
@@ -550,18 +416,24 @@
       incoming: tr('This node already has an incoming connection.', 'У этого узла уже есть входящая связь.'),
       branch: tr('This router branch already has a connection.', 'Эта ветвь маршрутизатора уже соединена.'),
       limit: tr('The graph can contain up to 256 connections.', 'В графе может быть до 256 связей.'),
-      cycle: tr('This connection would create a cycle.', 'Эта связь создаст цикл.')
+      cycle: tr('This connection would create a cycle.', 'Эта связь создаст цикл.'),
+      nodeLimit: tr('The graph can contain up to 96 nodes.', 'В графе может быть до 96 узлов.'),
+      terminal: tr('This terminal is already on the canvas.', 'Такой узел уже есть на графе.'),
+      expert: tr('The expert is unavailable or already on the canvas.', 'Эксперт недоступен или уже есть на графе.'),
+      keyword: tr('The keyword is too long.', 'Слишком длинное ключевое слово.'),
+      field: tr('Invalid property value.', 'Недопустимое значение свойства.'),
+      position: tr('Invalid node position.', 'Недопустимое положение узла.')
     };
     function finishLink(current, event) {
       const target = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-hb-port]');
       if (!target || target.dataset.hbPort === current.dir) return;
       const out = current.dir === 'out', from = out ? current.id : +target.dataset.hbId, to = out ? +target.dataset.hbId : current.id;
-      const p = out ? current.port : +target.dataset.hbP, issue = connectionIssue(graph, from, to, p);
+      const p = out ? current.port : +target.dataset.hbP;
+      const { edge, issue } = model.connect(from, to, p);
       if (issue) { api.notify(issues[issue]); return; }
-      mutate(() => {
-        graph.edges.push(findNode(from).kind === 'router' ? { from, to, port: p } : { from, to });
-        selected = null; edgeSelected = edgeKey(graph.edges.at(-1));
-      });
+      if (!edge) return;
+      selected = null; edgeSelected = edgeKey(edge);
+      publish();
     }
     function pointerEnd(event) {
       if (!drag || drag.pointer !== event.pointerId) return;
@@ -570,9 +442,11 @@
       if (stage.hasPointerCapture(event.pointerId)) stage.releasePointerCapture(event.pointerId);
       for (const el of nodes.querySelectorAll('.hb-port-candidate')) el.classList.remove('hb-port-candidate');
       if (current.type === 'node' && !current.moved && event.type !== 'pointercancel') revealProperties();
-      if (current.type === 'node' && current.moved) {
-        if (event.type === 'pointercancel') { graph = current.before; refresh(); }
-        else commit(current.before);
+      if (current.type === 'node') {
+        if (event.type === 'pointercancel') {
+          model.cancelMove();
+          if (current.moved) refresh();
+        } else if (model.finishMove()) publish();
       } else if (current.type === 'link') {
         if (event.type !== 'pointercancel') finishLink(current, event);
         renderEdges();
@@ -584,7 +458,7 @@
       zoom(Math.exp(-clamp(event.deltaY, -150, 150) * 0.0025), event.clientX - rect.left, event.clientY - rect.top);
     }
     function onKey(event) {
-      if (document.querySelector('dialog[open]')) return;
+      if (drag || document.querySelector('dialog[open]')) return;
       if (event.key === 'Enter' && event.target.matches?.('[data-hb-field="keyword"]')) {
         event.preventDefault(); event.target.blur(); return;
       }
@@ -626,5 +500,5 @@
     };
   }
   if (typeof window !== 'undefined') window.mountBuilder = mountBuilder;
-  if (typeof module !== 'undefined') module.exports = { buildTemplate, arrangeGraph, connectionIssue };
+  if (typeof module !== 'undefined') module.exports = graphModel;
 })();
