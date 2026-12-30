@@ -30,6 +30,11 @@ assert.ok(notices.includes('HREN Studio ' + version));
 const lock = read('Cargo.lock');
 const inventory = read('docs/dependencies.csv').trimEnd().split(/\r?\n/).slice(1);
 assert.equal(inventory.length, (lock.match(/^checksum = /gm) || []).length);
+const unique = new Set();
+assert.ok(notices.includes('Microsoft.Web.WebView2 SDK 1.0.3800.47'));
+assert.ok(notices.includes('Copyright (c) 2021 Bill Avery'));
+assert.ok(notices.includes('Copyright (C) Microsoft Corporation.'));
+assert.ok(notices.includes('NOTICES AND INFORMATION'));
 let windows = 0;
 for (const row of inventory) {
   const [name, ver, registry, checksum] = row.split(',');
@@ -37,8 +42,12 @@ for (const row of inventory) {
   const pkg = lock.split('[[package]]').find(p =>
     p.includes('name = "' + name + '"') && p.includes('version = "' + ver + '"'));
   assert.ok(pkg && pkg.includes('checksum = "' + checksum + '"'), name);
+  assert.ok(!unique.has(name+'@'+ver), 'Duplicate dependency ' + name);
+  unique.add(name+'@'+ver);
+  assert.ok(!row.includes('NOASSERTION') && row.includes('SHA-256 verified crate manifest'), name);
+  assert.ok(row.endsWith(',https://static.crates.io/crates/'+name+'/'+name+'-'+ver+'.crate'),name);
   if (!row.includes(',Windows,')) continue;
-  assert.ok(!row.includes('NOASSERTION') && notices.includes('\n' + name + '-' + ver + '    '), name);
+  assert.ok(row.includes('included in THIRD-PARTY-NOTICES.txt') && notices.includes('\n' + name + '-' + ver + '    '), name);
   windows++;
 }
 assert.ok(windows > 0);
