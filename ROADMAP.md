@@ -1,16 +1,20 @@
 # Roadmap
 
-## Before publishing the first release
+## First public alpha
 
-- Confirm the application license and the distribution terms for inherited code, native components and third-party notices.
-- Run the Windows workflow in a clean hosted build environment. Verify installation under a standard user account on a fresh machine.
-- Have first-time users complete an experiment without a walkthrough. Record which steps need help.
+The alpha supports local classifiers, a jointly trained dense mixture, six named topologies per project, test-set evaluation, a limited help desk chat and recovery by session. See [measurements and remaining checks](docs/verification.md).
+
+## Release validation
+
+- Confirm the three hosted jobs after the first push. Exercise the desktop under a standard account on a fresh Windows installation.
+- Test native dialogs and mouse gestures at Windows display scales of 100%, 125% and 150%. Ask first-time users to complete an experiment without a walkthrough.
+- Verify a signed build when a trusted code-signing certificate is available.
 
 ## Next experiments
 
-1. Save named graph variants with the same model snapshots. Compare them on a held-out CSV with per-class metrics and repeatable splits.
-2. Add checkpoint management with explicit locations and retention limits. Improve cancellation granularity on large datasets.
-3. Test additional CPU and GPU backends on the same fixtures, including out-of-memory recovery and reference error thresholds.
-4. Evaluate portable model formats with explicit label and feature contracts. Keep inference compatibility separate from training support.
+1. Store independent weight snapshots for graph comparisons and export evaluation tables.
+2. Support named checkpoint locations and optional retention limits.
+3. Evaluate GPU and CPU backends on the same fixtures, including memory pressure and numerical tolerances.
+4. Explore model interchange with an explicit feature and label contract.
 
 No delivery dates or quality gains are assumed.

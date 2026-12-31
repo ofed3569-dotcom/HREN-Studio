@@ -102,7 +102,7 @@ probabilities of correctness.
 
 The model stores all weights and biases, sorted labels, feature kind, completed
 epoch count, last epoch loss, Adam moments and update count, and pseudorandom
-generator state. Stopping waits for an epoch boundary. The last checkpoint is a local snapshot of the whole project. Open it from Home and choose Resume beside the paused expert. Periodic saves and a stop request replace the same snapshot. Save your project separately to keep a permanent copy.
+generator state. Stopping waits for an epoch boundary. Each editing session writes its own checkpoint of the whole project. A periodic save or a stop replaces the snapshot for that session. Opening a project, even with the same name, starts a new session. Home → Checkpoints lists the name, time and size. Open a snapshot to recover an unsaved copy and choose Resume next to a paused expert. Save the copy to keep a permanent project. Delete individual snapshots from Home when no longer needed. There is no automatic expiration. A single legacy checkpoint can still be opened.
 
 Continuing a saved model with the same executable, machine, floating-point
 environment, dataset order and training settings preserves the training
@@ -138,3 +138,22 @@ The model validates its array dimensions, labels, optimizer state and numeric
 parameter values before inference or training. An epoch that produces invalid
 numeric values or exceeds the supported parameter magnitude is rejected without
 replacing the last valid model state.
+
+## Joint training of a parallel graph
+
+Start from **Try Demo**. In Builder select **Variants** and save the mean ensemble. If you also want to preserve the original weights, use **Save as** to make a separate project. Variants store topology and operator settings. They share the current model weights.
+
+Select the aggregator and choose **Train mixture**. Confirm that the experts may change. The graph must connect Input to 2–8 trained classifiers, each directly to the same aggregator, then to Output. Finish any paused training first. All participants must use identical ordered labels.
+
+Studio pools the attached examples of these experts. It counts an identical text once and rejects conflicting labels. All classes must be represented. This mode accepts up to 2,000 examples and 4 MiB of text and labels, subject to a CPU work limit. It initializes a new neural gate for each joint run and updates the gate and the selected classifiers for eight epochs with Adam, a batch size of 16 and a rate of 0.01. Independent training settings stay unchanged. Each expert retains its own original dataset for future independent training.
+
+The operation runs on a private candidate. Canceling a joint run discards its changes. Independent training keeps its separate stop-and-resume behavior. A project stores one learned gate. A different group requires removal of saved variants that still depend on the old gate. The application rejects a mismatched gate. A later independent update may change the mixture's behavior even if the gate is unchanged.
+
+## Measure a graph on new data
+
+1. Save up to six graphs from **Builder → Variants**. Switch between them or undo a graph change without changing the model weights.
+2. Select **Current graph** in Playground. Open **Evaluate a test set**. Choose the [24 demo examples](../assets/helpdesk-test.csv) for the help desk labels, or open a separate UTF-8 CSV with `text,label`.
+3. Include all classes, no repeated messages, at most 1,000 examples and at most 4 MiB. Comparisons ignore letter case and normalize whitespace when checking for repeats and overlap with the training rows currently stored for the evaluated experts. This cannot exclude paraphrases, past datasets, or unseen training records from imported models.
+4. Read accuracy and macro F1 for the graph and each saved variant with compatible labels. Expand an entry for class precision, recall, F1, support and a confusion matrix. Rows are true classes and columns are predicted classes. Zero denominators give zero. Ties use the first label in sorted order and are counted. The single-message result still shows tied winners together.
+
+Test data is read for that evaluation only. Keep an independent final set if you have used these results to select a configuration.

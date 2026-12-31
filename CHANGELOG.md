@@ -11,5 +11,10 @@
 - Added the GPLv3 text, copyright and third-party notices to Settings → About HREN Studio.
 - Separated presentation state from views, desktop communication and the Rust application service.
 - Added automated checks for the engine, graph editor, view model, Windows builds and release packages.
+- Added six named graph variants per project, separate test data, accuracy, macro F1 and confusion matrices.
+- Added optional joint training of a dense neural gate and 2–8 classifiers, including per-message gate weights.
+- Added an offline next-word reply model for the bilingual help desk example.
+- Separated local checkpoints by editing session and retained recovery of older snapshots.
+- Added checks for ZIP contents, an optional signing step and a Windows renderer test in CI.
 
 Projects and exported classifiers use format version 1. Earlier research workspaces and adapter files have a separate format.

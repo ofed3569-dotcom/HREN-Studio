@@ -2,7 +2,7 @@
 
 Support is focused on the latest 0.1.x alpha. For a sensitive issue, use GitHub private vulnerability reporting if available or email [me@olegfed.ru](mailto:me@olegfed.ru) with the subject `HREN Studio security`. Start with a short description, affected version and steps that use synthetic data. Keep sensitive details out of public issues. No response deadline is guaranteed.
 
-Studio stores settings and recent project paths under the current Windows user profile. The latest local training checkpoint can contain the entire project. Session messages are kept in memory. Treat project files as private data. They include training texts, labels, optimizer state and model weights in readable JSON. Exporting a classifier excludes the texts, but trained weights and class names can still disclose information about the dataset.
+Studio stores settings and recent project paths under the current Windows user profile. Session checkpoints contain the entire project. Checkpoints persist between restarts. Remove snapshots you no longer need from Home. Test CSVs are read for evaluation only. Session messages are kept in memory. Treat project files as private data. They include training texts, labels, optimizer state and model weights in readable JSON. Exporting a classifier excludes the texts, but trained weights and class names can still disclose information about the dataset.
 
 The desktop interface loads bundled assets through a local WebView2 protocol. Studio does not require an account or a hosted inference endpoint. WebView2 is an independently installed system component. Only use trusted local files. Limits and validation reduce exposure to malformed data but cannot guarantee recovery from exhaustion of all system memory or disk space.
 

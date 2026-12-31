@@ -7,10 +7,10 @@ Use Windows 11 x64, an installed Microsoft Edge WebView2 Runtime and a recent st
 Start PowerShell 7 at the repository root. Use an x64 Windows host toolchain. The check script sets up the GNU tool paths and stages the verified x64 loader automatically.
 
 ```powershell
-./scripts/check-windows.ps1 -ExpectedAbi gnu -Smoke
+./scripts/check-windows.ps1 -ExpectedAbi gnu -Smoke -Preview
 ```
 
-This runs formatting checks, Clippy, debug and release tests, a release build and Windows resource checks. The optional `-Smoke` flag starts Studio with a temporary profile and checks that the renderer responds. On an MSVC host, use `-ExpectedAbi msvc` with the C++ build tools and Windows SDK installed. The release executable is in the Cargo target directory under `release/hren-studio.exe`.
+This runs formatting checks, Clippy, debug and release tests, a release build and Windows resource checks. The optional `-Smoke` flag starts Studio with a temporary profile and checks that the renderer responds. The optional `-Preview` flag checks 22 application frames at 1366×768 with 150% WebView zoom. It builds an instrumented executable separately and verifies that the standard release executable is restored. On an MSVC host, use `-ExpectedAbi msvc` with the C++ build tools and Windows SDK installed. The release executable is in the Cargo target directory under `release/hren-studio.exe`.
 
 ### Manual build
 
@@ -71,17 +71,26 @@ node tests/check-ui.cjs
 cargo run --locked --release --example measure
 ```
 
-The Node command checks syntax, desktop routes, the five graph templates, the view model and the dependency and license inventory. The benchmark trains the demo, checks six illustrative messages and measures 500 executions. See [verification](verification.md) for the scope of the checks.
+The Node command checks syntax, desktop routes, the five graph templates, the view model and the dependency and license inventory. The benchmark trains the demo, checks six illustrative messages and measures 500 executions. It also compares the gate and mean on 24 separate examples and runs the local reply generator twice. See [verification](verification.md) for the scope of the checks.
 
 ### Build the release archives
 
 Use a clean Git checkout on the Windows GNU host. Install Git, PowerShell 7, Node.js 24 and the Rust components listed above. Choose a new directory for the two archives and checksum file.
 
 ```powershell
-./scripts/package-windows.ps1 -OutputDirectory ./dist/0.1.0 -Smoke
+./scripts/package-windows.ps1 -OutputDirectory ./dist/0.1.0 -Smoke -Preview
+./scripts/verify-release.ps1 -Directory ./dist/0.1.0
 Get-FileHash ./dist/0.1.0/*.zip -Algorithm SHA256
 ```
 
 The script runs the checks, exports the committed source tree and copies an explicit list of runtime files, instructions and notices into the Windows archive. It refuses to overwrite a previous output directory. Compare the digests with `SHA256SUMS.txt`. Inspect the archive contents, try the extracted program, and build the extracted sources separately. ZIP timestamps may differ between runs.
 
-The [workflow](../.github/workflows/ci.yml) runs on pushes, pull requests and manual dispatch. Linux checks the portable Rust targets, renderer modules and release metadata. Windows checks both host toolchains and exercises packaging on GNU. The workflow has read-only repository access. It does not publish artifacts or start a desktop session.
+The verification script checks both ZIPs against the current commit. Use `-Revision` to select a different local commit. It checks paths and sizes, hashes the source files and notices against their Git objects, verifies the loader digest and inspects the version, architecture and path strings of the executable. Verify the origin of the checksum file before relying on it. A checksum distributed with a binary cannot prove who built it.
+
+### Optional signing
+
+The default archive contains an unsigned application. To sign the staged copy of the EXE, pass `-SigningThumbprint` with the 40 hexadecimal digits of an installed code-signing certificate. The script requires a unique, valid certificate with a private key and a chain that can be verified offline in Windows. Pass the same thumbprint to `verify-release.ps1` to require the signature. Keep private keys outside the repository. No timestamp service is configured by default. Only supply `-TimestampServer` with an explicit HTTPS address when use of that external service is authorized. The signing path has not been tested with a trusted certificate on the reference machine.
+
+### Continuous integration
+
+The [workflow](../.github/workflows/ci.yml) runs on pushes, pull requests and manual dispatch. Linux checks the portable Rust targets, renderer modules and release metadata. Windows checks both host toolchains and exercises packaging on GNU. The GNU job also runs the in-process WebView2 checks in a hidden window and verifies both archives. The workflow has read-only repository access and does not publish artifacts.

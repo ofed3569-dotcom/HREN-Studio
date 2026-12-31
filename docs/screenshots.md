@@ -16,9 +16,23 @@ These are application content frames from the Windows preview build. Native wind
 
 ![The same project in the light theme with Russian controls](media/builder-ru.png)
 
+![Named variants on the same weights](media/variants.png)
+
+![A trained gate in the Russian inspector](media/gate-ru.png)
+
 ## Playground
 
 ![Graph result and individual expert scores](media/playground.png)
+
+![Contributions and gate weights for the current message](media/mixture.png)
+
+![The current mixture and saved average on the same 24 examples](media/comparison.png)
+
+![A locally generated support reply](media/replies.png)
+
+## Recovery
+
+![Checkpoints on the Russian home screen](media/checkpoints-ru.png)
 
 ## Settings
 

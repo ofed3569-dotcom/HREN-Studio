@@ -9,6 +9,9 @@ This public alpha lets you train small neural text classifiers on a Windows PC a
 - Train on your own labeled CSV and add another expert without retraining the first.
 - Connect experts in a chain, run them in parallel, route by keyword or build a hierarchy of aggregators.
 - Compare probability averaging with voting. Inspect class scores, active parameter counts and graph execution time.
+- Save up to six graph variants. Compare them on a separate CSV with macro F1 and a confusion matrix.
+- Train a neural gate and 2–8 parallel experts together. Inspect the weight assigned to each expert.
+- Try the small English and Russian reply generator for the sample help desk.
 - Save and reopen a project, resume from an epoch checkpoint or export one classifier without its training rows.
 - Switch between English and Russian and between light and dark themes.
 
@@ -20,7 +23,7 @@ For the matching source, use `hren-studio-0.1.0-source.zip`. Compare both downlo
 
 ## Scope
 
-The built-in experts classify text. They do not generate replies or train a shared neural gate. Optional local generation requires a separately installed compatible worker and model files. Cycles, arbitrary language model imports and distributed training are outside this release.
+The graph classifies text. A dense mixture runs every connected expert. Saved variants share the current weights. The sample chat produces short replies for three topics and cannot look up real orders or remember earlier messages. Larger language models require a separately installed compatible worker and model files. Cycles, arbitrary language model imports and distributed training are outside this release.
 
 Projects and checkpoints contain training data. Use synthetic examples in public reports. See [known limits and measurements](verification.md) and [contribution guidance](../CONTRIBUTING.md).
 

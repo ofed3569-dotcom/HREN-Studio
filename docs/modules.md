@@ -6,6 +6,8 @@ First decide whether the change is a text representation, a new model family or 
 
 For another input representation, use the existing paths in `src/network.rs`. Extend the kind check, input shape and sparse feature extraction together. Choose a deterministic normalization, document it and test Unicode boundaries, empty input and repeated features. Keep old feature definitions stable so saved weights retain their meaning. Supply an English and Russian choice in the expert wizard and update the expert description in the inspector.
 
+If the feature should participate in dense mixtures, update the feature mapping and work estimate in `src/network/mixture.rs`. Check the joint objective against finite differences as well as the standalone classifier. When a model cannot be used in a mixture, reject it explicitly before training.
+
 ## Models
 
 The current `Expert` stores a concrete `Network`. Before introducing another family, define its serialization discriminator and a versioned migration for format 1. Provide validated loading, independent training or an explicit inference-only contract, prediction, label order, state persistence and memory accounting. A classifier must return finite probabilities in label order with unit sum. Do not silently align incompatible classes or report a frozen model as trainable.

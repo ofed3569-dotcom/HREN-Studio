@@ -11,4 +11,10 @@
 | 20–25 s | Show the predicted class, individual scores and timing. | “The message goes to Billing. Here is how each expert scored it.” |
 | 25–29 s | Return to Builder and save. | “Highlighted nodes show the last run. Save the project to repeat it.” |
 
+## Compare the same experts two ways
+
+Start with the unmodified demo. Open **Builder → Variants** and save the graph as `Mean`. Select the aggregator and click **Train mixture**. This changes the experts and trains a gate. In Playground, open **Evaluate a test set** and choose the 24 demo examples. Compare the current mixture and `Mean`. Both use the updated experts. To keep the original weights for another trial, save a separate project before joint training.
+
+For a short reply, choose **Help desk chat · demo** and send `Please send my invoice`. Switch to Russian in Settings and try another question. Each reply is based on the new message alone.
+
 For a different experiment, choose the routed template. Set the keyword to `invoice`, then test a message with and without that word. Compare the active parameter counts with the parallel graph. The route chooses a branch by a text rule. The expert on that branch still determines the class.

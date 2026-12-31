@@ -17,19 +17,20 @@ Start with one question. Does a classifier that looks at spelling agree with one
 3. Try `Please send my invoice`. Compare the Billing scores and return to Builder to see which experts ran.
 4. Switch to **Templates → Routed**. Set the router keyword to `invoice`. Run the same message and then remove that word. Watch which expert becomes active.
 
-[See the result screen](docs/media/playground.png) · [Follow the walkthrough](docs/demo.md)
+[See the result screen](docs/media/playground.png) · [Compare configurations](docs/media/comparison.png) · [Follow the walkthrough](docs/demo.md)
 
 ## What you can build
 
 - **Independent classifiers.** Train on UTF-8 CSV using words, character sequences or both. Add, duplicate and retrain experts individually.
 - **Executable graphs.** Drag nodes, connect typed ports, undo edits, arrange a graph automatically or start with a template.
-- **Repeatable experiments.** Compare one model with a graph or the preceding run. Inspect scores, timings, working memory and the number of active parameters.
-- **Portable projects.** Save the graph, examples and training state. Resume from a checkpoint or export one classifier without the training texts.
+- **Learned combinations.** Select the aggregator in a parallel graph and choose **Train mixture**. A small network learns how much weight to give each expert on each message.
+- **Repeatable experiments.** Save up to six graphs in **Variants**. Compare them on the [24 test messages](assets/helpdesk-test.csv) or your own CSV. Inspect accuracy, macro F1, per-class scores, timings and active parameters.
+- **Portable projects.** Save the graph, examples and training state. Choose a session checkpoint on Home to resume training or export one classifier without the training texts.
 - **A local desktop workspace.** English and Russian, dark and light themes, no required account or model download.
 
 ## Quick start
 
-Extract `HREN-Studio-0.1.0-win64.zip` and run `HREN-Studio.exe` next to `WebView2Loader.dll`. The matching source archive is `hren-studio-0.1.0-source.zip`. To build from source, install stable Rust with Clippy and rustfmt and the tools for your Windows target. In PowerShell 7 run the following from the repository root.
+Extract `HREN-Studio-0.1.0-win64.zip` and run `HREN-Studio.exe` next to `WebView2Loader.dll`. The application executable is unsigned. The matching source archive is `hren-studio-0.1.0-source.zip`. To build from source, install stable Rust with Clippy and rustfmt and the tools for your Windows target. In PowerShell 7 run the following from the repository root.
 
 ```powershell
 ./scripts/check-windows.ps1 -Smoke
@@ -47,27 +48,29 @@ The desktop target is Windows 11 x64 with the Microsoft Edge WebView2 Runtime. A
 |---|---|
 | Single expert | One classifier reads the text. |
 | Sequential | Each subsequent expert averages its own prediction with the previous one. |
-| Parallel ensemble | An aggregator averages probabilities or counts votes. |
+| Parallel ensemble | Average probabilities, count votes or train a neural gate. |
 | Routed | A keyword selects one of two branches. |
 | Hierarchical | A group of predictions feeds a second aggregator. |
 
 ## Measured locally
 
-On one Ryzen 5 2600 desktop, the release benchmark created and trained all three demo networks in **23.96 ms**. For 500 warm graph calls, the median was **0.118 ms** and the 95th percentile **0.126 ms**. All six illustrative prompts produced the expected top class. These checks cover a small synthetic example. They do not predict performance on your dataset. [Reproduce the measurements](docs/verification.md).
+On a Ryzen 5 2600, creating and training all three demo networks took **24.81 ms**. Across 500 warm CPU calls, the median for the parallel graph was **0.137 ms** and the 95th percentile **0.183 ms**.
+
+The original mean ensemble and the jointly trained mixture both got **22 of 24** separate synthetic examples right (macro F1 **0.9165**). Joint training did not improve the score on this set. These measurements do not predict performance on real support tickets. [Reproduce the measurements](docs/verification.md).
 
 ## Architecture and limits
 
-HREN stands for *Hierarchical Recurrent Expert Network*. The editable graph in this release is acyclic. Its built-in models are two-layer text classifiers with a 32-unit hidden layer. They run independently and exchange predictions. A keyword router selects a branch without a learned gate. There is no weight merging, shared hidden state or joint training in this graph. Adding parameter counts does not establish model quality.
+HREN stands for *Hierarchical Recurrent Expert Network*. The editable graph in this release is acyclic. Its built-in models are two-layer text classifiers with a 32-unit hidden layer. The default graph combines independent predictions. A keyword router runs one branch. The optional dense mixture trains 2–8 parallel experts and a gate together, then runs every participating expert on each request. Graph variants share the latest weights. Save a separate project to keep a baseline. No operator merges weights or passes hidden states. Adding parameter counts does not establish model quality.
 
 The desktop uses MVVM. The Rust service owns the networks and project files. A separate view model handles commands, edits and results. The [CI workflow](.github/workflows/ci.yml) tests the engine on Linux and checks Windows GNU and MSVC builds.
 
-A project holds up to 24 experts. Graph experts must use matching class labels. Import accepts the Studio classifier format. The included networks do not generate text. Local chat and multiple-choice inference appear only when a separate compatible Rust worker and licensed model files are configured.
+A project holds up to 24 experts. Graph experts must use matching class labels. Import accepts the Studio classifier format. Choose **Help desk chat · demo** in Playground for brief replies about billing, delivery and returns. An offline next-word model uses the graph’s classification. It cannot access orders or remember earlier messages. Larger language models and multiple-choice inference require a separate compatible Rust worker and licensed model files.
 
 [Architecture](docs/architecture.md) · [Training and limits](docs/training.md) · [Adding a module](docs/modules.md) · [Licenses](docs/licenses.md)
 
 ## Next steps
 
-The [roadmap](ROADMAP.md) covers held-out evaluation, named variants, checkpoint management and device testing. To report a problem, start with the bundled data and include the steps to reproduce it. Please read [Contributing](CONTRIBUTING.md) and [Security](SECURITY.md) before sharing files.
+The [roadmap](ROADMAP.md) covers independent weight snapshots, evaluation exports and device testing. To report a problem, start with the bundled data and include the steps to reproduce it. Please read [Contributing](CONTRIBUTING.md) and [Security](SECURITY.md) before sharing files.
 
 ## License and contact
 
