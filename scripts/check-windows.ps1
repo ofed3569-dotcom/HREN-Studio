@@ -34,13 +34,13 @@ try {
         $sysroot = rustc --print sysroot
         $tools = Join-Path $sysroot 'lib/rustlib/x86_64-pc-windows-gnu/bin'
         $env:PATH = "$tools;$tools/self-contained;$env:PATH"
-        # The Rust-supplied dlltool launches an external assembler.
-        $assembler = Get-Command as.exe -CommandType Application -ErrorAction SilentlyContinue
+        # Match dlltool's PATH lookup even when multiple toolchains provide as.exe.
+        $assembler = Get-Command as.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         if (!$assembler -and (Get-Command gcc.exe -CommandType Application -ErrorAction SilentlyContinue)) {
             $candidate = gcc.exe -print-prog-name=as
             if (!$LASTEXITCODE -and $candidate -and [IO.Path]::IsPathFullyQualified($candidate)) {
                 $env:PATH = "$(Split-Path -Parent $candidate);$env:PATH"
-                $assembler = Get-Command as.exe -CommandType Application -ErrorAction SilentlyContinue
+                $assembler = Get-Command as.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
             }
         }
         if (!$assembler) {
