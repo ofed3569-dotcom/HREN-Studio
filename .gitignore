@@ -18,3 +18,12 @@
 .idea/
 .vscode/
 .DS_Store
+
+*.msi
+*.cab
+*.pfx
+*.p12
+*.cer
+*.crt
+*.pvk
+*.snk

@@ -5,6 +5,7 @@
 param(
     [Parameter(Mandatory, ParameterSetName = 'Archive')][string]$Directory,
     [Parameter(ParameterSetName = 'Archive')][string]$Revision = 'HEAD',
+    [Parameter(ParameterSetName = 'Archive')][string]$IdentityExecutable,
     [Parameter(Mandatory, ParameterSetName = 'Executable')][string]$ExecutablePath,
     [Parameter(Mandatory, ParameterSetName = 'Executable')][string]$Version,
     [ValidatePattern('^[0-9a-fA-F]{40}$')][string]$SigningThumbprint
@@ -140,19 +141,20 @@ $copyright = (Get-GitText @('show', "${head}:COPYRIGHT")).Split("`n")[0].TrimEnd
 $base = "HREN-Studio-$version-win64"
 $sourceZip = "hren-studio-$version-source.zip"
 $windowsZip = "$base.zip"
-$expectedOutput = @($sourceZip, $windowsZip, 'SHA256SUMS.txt')
+$installer = "$base.msi"
+$expectedOutput = @($sourceZip, $windowsZip, $installer, 'SHA256SUMS.txt')
 $actual = @(Get-ChildItem -LiteralPath $Directory -Force)
-if ($actual.Count -ne 3 -or ($actual | Where-Object { $_.PSIsContainer -or $_.Name -cnotin $expectedOutput -or $_.LinkType })) {
-    throw 'Release directory must contain exactly the expected archives and checksum file.'
+if ($actual.Count -ne 4 -or ($actual | Where-Object { $_.PSIsContainer -or $_.Name -cnotin $expectedOutput -or $_.LinkType })) {
+    throw 'Release directory must contain exactly the source and portable archives, installer and checksum file.'
 }
 $lines = @(Get-Content -LiteralPath "$Directory/SHA256SUMS.txt")
-if ($lines.Count -ne 2) { throw 'Unexpected checksum manifest.' }
+if ($lines.Count -ne 3) { throw 'Unexpected checksum manifest.' }
 $seenSums = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 foreach ($line in $lines) {
-    if ($line -notmatch '^([a-fA-F0-9]{64})  ([a-zA-Z0-9.-]+\.zip)$') { throw 'Invalid checksum line.' }
+    if ($line -notmatch '^([a-fA-F0-9]{64})  ([a-zA-Z0-9.-]+\.(?:zip|msi))$') { throw 'Invalid checksum line.' }
     $digest, $name = $Matches[1], $Matches[2]
-    if ($name -cnotin @($sourceZip,$windowsZip) -or !$seenSums.Add($name) -or
-        (Get-FileHash -LiteralPath "$Directory/$name" -Algorithm SHA256).Hash -ne $digest) { throw 'ZIP checksum mismatch.' }
+    if ($name -cnotin @($sourceZip,$windowsZip,$installer) -or !$seenSums.Add($name) -or
+        (Get-FileHash -LiteralPath "$Directory/$name" -Algorithm SHA256).Hash -ne $digest) { throw 'Release checksum mismatch.' }
 }
 
 $tree = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
@@ -173,7 +175,8 @@ try {
 } finally { $archive.Dispose() }
 
 $archive = [IO.Compression.ZipFile]::OpenRead("$Directory/$windowsZip")
-$temporary = Join-Path ([IO.Path]::GetTempPath()) ('hren-verify-' + [guid]::NewGuid().ToString('N') + '.exe')
+$tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('/','\')
+$temporary = Join-Path $tempRoot ('hren-verify-' + [guid]::NewGuid().ToString('N'))
 try {
     $files = Get-ZipFiles $archive "$base/" ($licenseFiles + @('HREN-Studio.exe','WebView2Loader.dll'))
     foreach ($file in $licenseFiles) {
@@ -183,10 +186,29 @@ try {
     try { $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($loader)) }
     finally { $loader.Dispose() }
     if ($digest -ne '86545b66cdb0603bc26b626fb9ad610cb6e71f28d468f5ea66df23b03dda96d5') { throw 'Unexpected WebView2 loader.' }
-    [IO.Compression.ZipFileExtensions]::ExtractToFile($files['HREN-Studio.exe'], $temporary)
-    Test-StudioExecutable -Path $temporary -ExpectedVersion $version -CopyrightLine $copyright
+    # Extract only the explicit file list, never a path supplied by the ZIP.
+    New-Item -ItemType Directory -Path $temporary | Out-Null
+    New-Item -ItemType Directory -Path "$temporary/LICENSES" | Out-Null
+    foreach ($file in ($licenseFiles + @('HREN-Studio.exe','WebView2Loader.dll'))) {
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($files[$file], "$temporary/$file")
+    }
+    Test-StudioExecutable -Path "$temporary/HREN-Studio.exe" -ExpectedVersion $version -CopyrightLine $copyright
+    $msiArgs = @{ Path = "$Directory/$installer"; ApplicationDirectory = $temporary; Version = $version }
+    if ($IdentityExecutable) { $msiArgs.IdentityExecutable = $IdentityExecutable }
+    if ($SigningThumbprint) {
+        $signature = Get-AuthenticodeSignature -LiteralPath "$Directory/$installer"
+        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $SigningThumbprint) {
+            throw 'The requested installer signature is absent or invalid.'
+        }
+        $msiArgs.SigningThumbprint = $SigningThumbprint
+    }
+    & "$PSScriptRoot/verify-msi.ps1" @msiArgs
 } finally {
     $archive.Dispose()
-    if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary }
+    if ((Test-Path -LiteralPath $temporary) -and
+        (Split-Path -Parent ([IO.Path]::GetFullPath($temporary))) -eq $tempRoot -and
+        (Split-Path -Leaf $temporary) -match '^hren-verify-[0-9a-f]{32}$') {
+        Remove-Item -LiteralPath $temporary -Recurse -Force
+    }
 }
-Write-Output "Verified both release archives for revision $head."
+Write-Output "Verified both release archives and the installer for revision $head."

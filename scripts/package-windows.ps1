@@ -87,23 +87,29 @@ try {
     New-Item -ItemType Directory -Path $bundle | Out-Null
     $srcZip = Join-Path $bundle "hren-studio-$version-source.zip"
     $winZip = Join-Path $bundle "$base.zip"
+    $msi = Join-Path $bundle "$base.msi"
+    $identity = Join-Path $stage 'HREN-Identity.exe'
+    & "$PSScriptRoot/build-identity.ps1" -OutputFile $identity -Version $version
+    if ($SigningThumbprint) { Set-StudioSignature -Path $identity }
+    & "$PSScriptRoot/build-msi.ps1" -ApplicationDirectory $app -IdentityExecutable $identity -OutputFile $msi -Version $version
+    if ($SigningThumbprint) { Set-StudioSignature -Path $msi }
     $tree = git rev-parse "$head^{tree}"
     if ($LASTEXITCODE) { throw 'Cannot identify the source tree.' }
     git archive --format=zip --prefix=hren-studio/ --output="$srcZip" $tree
     if ($LASTEXITCODE) { throw 'Source archive failed.' }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::CreateFromDirectory($app, $winZip, 'Optimal', $true)
-    $sums = foreach ($path in @($srcZip, $winZip)) {
+    $sums = foreach ($path in @($srcZip, $winZip, $msi)) {
         $digest = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
         "$digest  $(Split-Path -Leaf $path)"
     }
     if ($head -ne (Get-StudioRevision)) { throw 'Revision changed while staging.' }
     Set-Content -LiteralPath "$bundle/SHA256SUMS.txt" -Value $sums -Encoding ascii
-    $verification = @{ Directory = $bundle; Revision = $head }
+    $verification = @{ Directory = $bundle; Revision = $head; IdentityExecutable = $identity }
     if ($SigningThumbprint) { $verification.SigningThumbprint = $SigningThumbprint }
     & "$PSScriptRoot/verify-release.ps1" @verification
     New-Item -ItemType Directory -Path $OutputDirectory | Out-Null
-    Copy-Item -LiteralPath $srcZip,$winZip,"$bundle/SHA256SUMS.txt" -Destination $OutputDirectory
+    Copy-Item -LiteralPath $srcZip,$winZip,$msi,"$bundle/SHA256SUMS.txt" -Destination $OutputDirectory
     $verification.Directory = $OutputDirectory
     & "$PSScriptRoot/verify-release.ps1" @verification
     Write-Output "Packaged revision $head in $OutputDirectory"

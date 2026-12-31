@@ -59,16 +59,24 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Verify the GNU build and package both release archives locally
+      - name: Verify the GNU build and create both archives and the per-user MSI
         if: matrix.abi == 'gnu'
         shell: pwsh
         run: |
           $dist = Join-Path $env:RUNNER_TEMP 'hren-release'
           ./scripts/package-windows.ps1 -OutputDirectory $dist -Preview
-      - name: Independently verify the GNU release archives
+      - name: Verify the GNU archives and inspect the MSI payload and installer actions
         if: matrix.abi == 'gnu'
         shell: pwsh
         run: ./scripts/verify-release.ps1 -Directory (Join-Path $env:RUNNER_TEMP 'hren-release')
+      - name: Install, verify, repair and remove the per-user package
+        if: matrix.abi == 'gnu'
+        shell: pwsh
+        run: |
+          $dist = Join-Path $env:RUNNER_TEMP 'hren-release'
+          $msi = Get-ChildItem -LiteralPath $dist -Filter '*.msi' -File
+          $digest = (Get-FileHash -LiteralPath $msi.FullName).Hash
+          ./scripts/test-msi.ps1 -Path $msi.FullName -ExpectedSha256 $digest -LogDirectory (Join-Path $env:RUNNER_TEMP 'hren-install-test')
       - name: Lint, test, build and verify MSVC metadata
         if: matrix.abi == 'msvc'
         shell: pwsh

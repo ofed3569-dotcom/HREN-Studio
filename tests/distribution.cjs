@@ -11,8 +11,8 @@ const cargo = read('Cargo.toml');
 const version = cargo.match(/^version = "([^"]+)"$/m)[1];
 const credit = read('COPYRIGHT').split(/\r?\n/)[0];
 const source = read('SOURCE.txt');
-for (const name of [`hren-studio-${version}-source.zip`, `HREN-Studio-${version}-win64.zip`,
-  'SHA256SUMS.txt', 'docs/dependencies.csv', 'scripts/check-windows.ps1', credit]) {
+for (const name of [`hren-studio-${version}-source.zip`, `HREN-Studio-${version}-win64.zip`, `HREN-Studio-${version}-win64.msi`,
+  'SHA256SUMS.txt', 'docs/dependencies.csv', 'scripts/check-windows.ps1', 'scripts/build-msi.ps1', 'installer/Identity.cs', credit]) {
   assert.ok(source.includes(name), 'Stale or missing source instructions for ' + name);
 }
 const license = read('LICENSE');
