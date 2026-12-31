@@ -6,6 +6,7 @@ This public alpha lets you train small neural text classifiers on a Windows PC a
 
 ## What you can try
 
+- Choose **Auto**, **CPU** or **GPU** in Settings or while training. On the 60-row demo, CPU was faster than the GTX 1050 Ti.
 - Train on your own labeled CSV and add another expert without retraining the first.
 - Connect experts in a chain, run them in parallel, route by keyword or build a hierarchy of aggregators.
 - Compare probability averaging with voting. Inspect class scores, active parameter counts and graph execution time.
@@ -17,9 +18,9 @@ This public alpha lets you train small neural text classifiers on a Windows PC a
 
 ## Getting started
 
-Use Windows 11 x64 with the Microsoft Edge WebView2 Runtime installed. Download `HREN-Studio-0.1.0-win64.zip`, extract the whole folder and open `HREN-Studio.exe`. Keep `WebView2Loader.dll` next to it. The application executable is unsigned.
+Use Windows 11 x64 with the Microsoft Edge WebView2 Runtime installed. Run [the per-user installer](installation.md) `HREN-Studio-0.1.0-win64.msi` to create a local certificate for this Windows account. For the portable edition, download `HREN-Studio-0.1.0-win64.zip`, extract the whole folder and open `HREN-Studio.exe`. Keep `WebView2Loader.dll` next to it. The installer and application are unsigned. The local certificate only verifies access to this installation's key.
 
-For the matching source, use `hren-studio-0.1.0-source.zip`. Compare both downloads with `SHA256SUMS.txt` and follow the [build guide](build.md). The demo runs on the CPU without Python, CUDA or external weights. [Watch the walkthrough](media/demo.mp4) or [create an expert](experts.md).
+For the matching source, use `hren-studio-0.1.0-source.zip`. Compare your downloads with `SHA256SUMS.txt` and follow the [build guide](build.md). The demo runs locally without Python, CUDA or external weights. [Watch the walkthrough](media/demo.mp4) or [create an expert](experts.md).
 
 ## Scope
 

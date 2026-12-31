@@ -73,24 +73,37 @@ cargo run --locked --release --example measure
 
 The Node command checks syntax, desktop routes, the five graph templates, the view model and the dependency and license inventory. The benchmark trains the demo, checks six illustrative messages and measures 500 executions. It also compares the gate and mean on 24 separate examples and runs the local reply generator twice. See [verification](verification.md) for the scope of the checks.
 
-### Build the release archives
+### Build the release packages
 
-Use a clean Git checkout on the Windows GNU host. Install Git, PowerShell 7, Node.js 24 and the Rust components listed above. Choose a new directory for the two archives and checksum file.
+Use a clean Git checkout on the Windows GNU host. Install Git, PowerShell 7, Node.js 24 and the Rust components listed above. The MSI build also uses the x64 .NET Framework 4.8 C# compiler, Windows Installer automation, MakeCab and Expand. The C# helper handles the installation identity. Neither the portable distribution nor the training engine uses it. Choose a new directory for both ZIPs, the MSI and the checksums.
 
 ```powershell
 ./scripts/package-windows.ps1 -OutputDirectory ./dist/0.1.0 -Smoke -Preview
 ./scripts/verify-release.ps1 -Directory ./dist/0.1.0
-Get-FileHash ./dist/0.1.0/*.zip -Algorithm SHA256
+Get-ChildItem ./dist/0.1.0 -Include *.zip,*.msi -File -Recurse | Get-FileHash -Algorithm SHA256
 ```
 
 The script runs the checks, exports the committed source tree and copies an explicit list of runtime files, instructions and notices into the Windows archive. It refuses to overwrite a previous output directory. Compare the digests with `SHA256SUMS.txt`. Inspect the archive contents, try the extracted program, and build the extracted sources separately. ZIP timestamps may differ between runs.
 
-The verification script checks both ZIPs against the current commit. Use `-Revision` to select a different local commit. It checks paths and sizes, hashes the source files and notices against their Git objects, verifies the loader digest and inspects the version, architecture and path strings of the executable. Verify the origin of the checksum file before relying on it. A checksum distributed with a binary cannot prove who built it.
+The verification script checks both ZIPs against the current commit. It also checks MSI tables, the action sequence, the embedded helper and the ten payload files. During packaging the helper is compared with the freshly compiled binary. For a separate verification, supply `-IdentityExecutable` with that exact file to check it against an independent copy. Use `-Revision` to select a different local commit. It checks paths and sizes, hashes the source files and notices against their Git objects, verifies the loader digest and inspects the version, architecture and path strings of the executable. Verify the origin of the checksum file before relying on it. A checksum distributed with a binary cannot prove who built it.
+
+### Test the installation
+
+Use a clean Windows profile and a package you built and verified yourself. This test installs the current-user application, checks key policy and certificate possession, starts the installed renderer, repairs it and checks for cleanup after removal. It refuses to overwrite an existing installation or log directory. Keep verbose logs private.
+
+```powershell
+$msi = './dist/0.1.0/HREN-Studio-0.1.0-win64.msi'
+$digest = (Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash
+$logs = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+./scripts/test-msi.ps1 -Path $msi -ExpectedSha256 $digest -LogDirectory $logs
+```
+
+See [installation and recovery](installation.md) and [hardware training checks](verification.md#cpu-and-gpu-training).
 
 ### Optional signing
 
-The default archive contains an unsigned application. To sign the staged copy of the EXE, pass `-SigningThumbprint` with the 40 hexadecimal digits of an installed code-signing certificate. The script requires a unique, valid certificate with a private key and a chain that can be verified offline in Windows. Pass the same thumbprint to `verify-release.ps1` to require the signature. Keep private keys outside the repository. No timestamp service is configured by default. Only supply `-TimestampServer` with an explicit HTTPS address when use of that external service is authorized. The signing path has not been tested with a trusted certificate on the reference machine.
+By default the app, identity helper and MSI are unsigned. The per-user installation certificate cannot serve as a publisher certificate. To sign all three files, pass `-SigningThumbprint` with the 40 hexadecimal digits of an installed code-signing certificate. The script requires a unique, valid certificate with a private key and a chain that can be verified offline in Windows. Pass the same thumbprint to `verify-release.ps1` to require the signature. Keep private keys outside the repository. No timestamp service is configured by default. Only supply `-TimestampServer` with an explicit HTTPS address when use of that external service is authorized. The signing path has not been tested with a trusted certificate on the reference machine.
 
 ### Continuous integration
 
-The [workflow](../.github/workflows/ci.yml) runs on pushes, pull requests and manual dispatch. Linux checks the portable Rust targets, renderer modules and release metadata. Windows checks both host toolchains and exercises packaging on GNU. The GNU job also runs the in-process WebView2 checks in a hidden window and verifies both archives. The workflow has read-only repository access and does not publish artifacts.
+The [workflow](../.github/workflows/ci.yml) runs on pushes, pull requests and manual dispatch. Linux checks the portable Rust targets, renderer modules and release metadata. Windows checks both host toolchains and exercises packaging on GNU. The GNU job also runs the in-process WebView2 checks in a hidden window and verifies both archives and the MSI. It tests installation, repair and removal on the runner. Hardware GPU tests run separately on a physical adapter. The workflow has read-only repository access and does not publish artifacts.

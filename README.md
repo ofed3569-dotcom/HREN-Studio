@@ -6,7 +6,7 @@
 
 ![A real run of the help desk graph, with the three active classifiers and their connections highlighted](docs/media/builder.png)
 
-Start with one question. Does a classifier that looks at spelling agree with one that looks at whole words? Train both, connect them, then compare their predictions on the same message. The included project runs offline on the CPU.
+Start with one question. Does a classifier that looks at spelling agree with one that looks at whole words? Train both, connect them, then compare their predictions on the same message. The included project works offline. A CPU is enough.
 
 **v0.1.0 · Public Alpha** · **[GPLv3](LICENSE) + [Commercial License](COMMERCIAL.md)**
 
@@ -21,6 +21,7 @@ Start with one question. Does a classifier that looks at spelling agree with one
 
 ## What you can build
 
+- **Choose a device.** Train on the CPU or a Direct3D 11 GPU. Auto keeps small jobs on the CPU. [See how the modes work](docs/training.md#training-device).
 - **Independent classifiers.** Train on UTF-8 CSV using words, character sequences or both. Add, duplicate and retrain experts individually.
 - **Executable graphs.** Drag nodes, connect typed ports, undo edits, arrange a graph automatically or start with a template.
 - **Learned combinations.** Select the aggregator in a parallel graph and choose **Train mixture**. A small network learns how much weight to give each expert on each message.
@@ -30,7 +31,14 @@ Start with one question. Does a classifier that looks at spelling agree with one
 
 ## Quick start
 
-Extract `HREN-Studio-0.1.0-win64.zip` and run `HREN-Studio.exe` next to `WebView2Loader.dll`. The application executable is unsigned. The matching source archive is `hren-studio-0.1.0-source.zip`. To build from source, install stable Rust with Clippy and rustfmt and the tools for your Windows target. In PowerShell 7 run the following from the repository root.
+On Windows 11 x64, choose one distribution and check its SHA-256 digest in `SHA256SUMS.txt`.
+
+- **Installer** — run `HREN-Studio-0.1.0-win64.msi` and open HREN Studio from Start. Setup creates a local certificate for your Windows profile. [How the installation identity works](docs/installation.md).
+- **Portable** — extract `HREN-Studio-0.1.0-win64.zip`. Run `HREN-Studio.exe` next to `WebView2Loader.dll`. This option creates no certificate.
+
+The installer and application are unsigned. The matching source archive is `hren-studio-0.1.0-source.zip`.
+
+To build from source, install stable Rust with Clippy and rustfmt and the tools for your Windows target. In PowerShell 7 run the following from the repository root.
 
 ```powershell
 ./scripts/check-windows.ps1 -Smoke
@@ -54,7 +62,7 @@ The desktop target is Windows 11 x64 with the Microsoft Edge WebView2 Runtime. A
 
 ## Measured locally
 
-On a Ryzen 5 2600, creating and training all three demo networks took **24.81 ms**. Across 500 warm CPU calls, the median for the parallel graph was **0.137 ms** and the 95th percentile **0.183 ms**.
+On a Ryzen 5 2600, creating and training all three demo networks took **28.41 ms**. Across 500 warm CPU calls, the median for the parallel graph was **0.118 ms** and the 95th percentile **0.192 ms**. With the same 60 messages the CPU trained faster than a GTX 1050 Ti. See the [direct comparison](docs/verification.md#cpu-and-gpu-training).
 
 The original mean ensemble and the jointly trained mixture both got **22 of 24** separate synthetic examples right (macro F1 **0.9165**). Joint training did not improve the score on this set. These measurements do not predict performance on real support tickets. [Reproduce the measurements](docs/verification.md).
 

@@ -5,6 +5,8 @@ The Rust package exposes a portable classifier engine and a Windows desktop bina
 | Location | Responsibility |
 |---|---|
 | `src/network.rs` | CSV parsing, sparse features, neural forward and backward passes, Adam and SGD |
+| `src/network/device.rs` | Training device selection and actual usage reporting |
+| `src/network/gpu.rs` and `src/network/training.hlsl` | Direct3D 11 hardware buffers, shader dispatch, forward projections and parameter gradients |
 | `src/network/mixture.rs` | Dense gating, joint objective and gradients |
 | `src/replies.rs` | Small class-conditioned next-word generator for the help desk demo |
 | `src/studio/evaluation.rs` | Evaluation on separate CSV rows, confusion matrices and class scores |
@@ -69,7 +71,9 @@ The chat displays recent messages but classifies each one independently. The exa
 
 The run summary counts the distinct trainable parameters in selected graph nodes. The active count includes the executed experts and any gate used by the graph. Unused experts in the project and any separate baseline prediction are excluded. For the demo the sizes are 8,323, 8,323 and 16,515, or 33,161 in total. Routing can reduce the active count while the models stay in host memory. A dense mixture counts all its classifiers and its neural gate. The reply UI shows the generator parameter count separately.
 
-The Experts view reports the byte size of weights and optimizer arrays. Playground reports the Rust process working set after inference, excluding separate WebView2 and inference processes. The timer covers graph validation, active predictions and combination. It excludes the separate comparison run, serialization and rendering. Training reports completed epochs, measured mean loss and elapsed time. Remaining time extrapolates the mean duration of completed epochs. Classifier training does not allocate CUDA memory.
+The Experts view reports the byte size of weights and optimizer arrays. Playground reports the Rust process working set after inference, excluding separate WebView2 and inference processes. The timer covers graph validation, active predictions and combination. It excludes the separate comparison run, serialization and rendering. Training reports completed epochs, measured mean loss and elapsed time. Remaining time extrapolates the mean duration of completed epochs. The optional GPU path uses DirectCompute with a hardware adapter. It compiles the three embedded Shader Model 5 kernels locally. The Rust session owns a device context and two bounded 803,600-byte buffers per job. It reuses them across epochs and participating models. Batches larger than 256 rows are split into chunks without changing the optimizer step boundary. Each gradient is reduced in row order. The CPU computes softmax, the stable loss and its output derivatives, then applies the same SGD or Adam update on both paths. No CUDA runtime or software GPU emulation is involved.
+
+The [Windows installer](installation.md) uses a separate local identity helper. The desktop, model format and portable archive do not require a certificate.
 
 ## Persistence and local execution
 

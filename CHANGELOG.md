@@ -15,6 +15,8 @@
 - Added optional joint training of a dense neural gate and 2–8 classifiers, including per-message gate weights.
 - Added an offline next-word reply model for the bilingual help desk example.
 - Separated local checkpoints by editing session and retained recovery of older snapshots.
-- Added checks for ZIP contents, an optional signing step and a Windows renderer test in CI.
+- Added CPU, GPU and Auto training modes, including DirectCompute kernels for standalone experts and dense mixtures.
+- Added a per-user Windows installer with a local account identity, repair and removal.
+- Added ZIP and MSI verification, optional publisher signing and Windows renderer and installation tests in CI.
 
 Projects and exported classifiers use format version 1. Earlier research workspaces and adapter files have a separate format.

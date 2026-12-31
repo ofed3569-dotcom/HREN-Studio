@@ -10,6 +10,8 @@ These are application content frames from the Windows preview build. Native wind
 
 ![Three independently trained classifiers, their parameter counts and storage](media/experts.png)
 
+![Custom training settings with the device selector in Russian](media/custom-ru.png)
+
 ## Builder
 
 ![The executed parallel graph in the dark theme](media/builder.png)
@@ -36,7 +38,9 @@ These are application content frames from the Windows preview build. Native wind
 
 ## Settings
 
-![Language, theme and CPU settings](media/settings.png)
+![Language, theme and CPU or GPU training selection](media/settings.png)
+
+![Language, theme and training device in Russian](media/settings-ru.png)
 
 ## About HREN Studio
 

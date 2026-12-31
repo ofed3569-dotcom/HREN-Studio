@@ -3,7 +3,23 @@
 HREN Studio trains a small supervised neural network using labeled text. Each model
 predicts one of the classes present in its initial training dataset. It uses
 hashed text features, one fully connected hidden layer and a softmax output layer.
-Training and prediction run locally on the CPU.
+Training and prediction run locally. Classifier inference uses the CPU.
+
+## Training device
+
+Choose **Auto**, **CPU** or **GPU** in **Settings → Training device**, or change the same preference on the training profile screen. Studio remembers it on this PC. It applies to the demo, adding, training or resuming an expert and training a dense mixture. Project files contain portable weights, optimizer state and random state. Opening a project does not change the device setting.
+
+| Mode | Selection |
+|---|---|
+| Auto | Use CPU for fewer than 1,024 rows. For larger sets, try a compatible hardware adapter and use CPU if one cannot be initialized. |
+| CPU | Use the Rust reference implementation for every batch. |
+| GPU | Use DirectCompute on a hardware Direct3D 11 adapter at feature level 11.0 or above. The default profile and small demos are supported. |
+
+The GPU button is disabled if the hardware probe fails. Studio tries hardware adapters in descending order of dedicated memory. A failed manual GPU request returns an error. If a running job loses its device, Studio discards the candidate and preserves the previous model. Reopen the last independent checkpoint or retry on CPU. When a GPU preference can no longer be restored on startup, the app announces the switch to Auto.
+
+The GPU computes the input projection, hidden activation, output projection and backpropagated parameter gradients. Rust prepares the features, computes the loss and output derivatives, and updates the weights and optimizer state on the CPU. The model uses FP32. Transfers and device initialization can make small jobs slower on GPU. The Auto threshold is a heuristic, not a measured break-even point. Rounding can differ between devices. The optional external language model worker has a separate CUDA setting.
+
+The running job reports the actual device. When supported, VRAM is the process’s local segment usage on that adapter, sampled through DXGI. The compute buffer counter reports the size of the GPU work buffer. The readback buffer has the same size in staging memory. These numbers measure different things and must not be added together. The driver releases the device resources after the job. See the [hardware tests](verification.md#cpu-and-gpu-training).
 
 ## Dataset format
 
@@ -145,7 +161,7 @@ Start from **Try Demo**. In Builder select **Variants** and save the mean ensemb
 
 Select the aggregator and choose **Train mixture**. Confirm that the experts may change. The graph must connect Input to 2–8 trained classifiers, each directly to the same aggregator, then to Output. Finish any paused training first. All participants must use identical ordered labels.
 
-Studio pools the attached examples of these experts. It counts an identical text once and rejects conflicting labels. All classes must be represented. This mode accepts up to 2,000 examples and 4 MiB of text and labels, subject to a CPU work limit. It initializes a new neural gate for each joint run and updates the gate and the selected classifiers for eight epochs with Adam, a batch size of 16 and a rate of 0.01. Independent training settings stay unchanged. Each expert retains its own original dataset for future independent training.
+Studio pools the attached examples of these experts. It counts an identical text once and rejects conflicting labels. All classes must be represented. This mode accepts up to 2,000 examples and 4 MiB of text and labels, subject to the same work limit on both devices. It initializes a new neural gate for each joint run and updates the gate and the selected classifiers for eight epochs with Adam, a batch size of 16 and a rate of 0.01. Independent training settings stay unchanged. Each expert retains its own original dataset for future independent training.
 
 The operation runs on a private candidate. Canceling a joint run discards its changes. Independent training keeps its separate stop-and-resume behavior. A project stores one learned gate. A different group requires removal of saved variants that still depend on the old gate. The application rejects a mismatched gate. A later independent update may change the mixture's behavior even if the gate is unchanged.
 

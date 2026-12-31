@@ -8,4 +8,6 @@ The desktop interface loads bundled assets through a local WebView2 protocol. St
 
 The optional [native worker](docs/local-worker.md) runs with the user's permissions. Treat its executable, libraries, reference files and model directories as trusted software. Projects cannot configure executable paths. Never substitute a downloaded executable based on instructions inside a project.
 
+The [Windows installer](docs/installation.md) creates a key scoped to the current Windows user. Other programs running as this user may also access the key. The local certificate cannot establish publisher trust or protect project files. Leave it out of the trusted root and trusted publisher stores. This alpha is unsigned. Keep MSI logs private because they may include account details and local paths.
+
 Before sharing a screenshot or report, remove personal identifiers, training content and local file paths. Use a copy of the bundled synthetic dataset to reproduce an issue where possible.

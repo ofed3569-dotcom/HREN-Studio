@@ -50,7 +50,7 @@ The Windows GNU build needs the x64 loader next to the executable. The distribut
 | SDK .nupkg | `56c9f26bdd07916a2d1949fb58a5c7e434dfa1173577dca879206050c4e718db` |
 | x64 WebView2Loader.dll | `86545b66cdb0603bc26b626fb9ad610cb6e71f28d468f5ea66df23b03dda96d5` |
 
-The [WebView2 Runtime](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution) is a separate Windows component. The archive does not ship Edge, a fixed-version browser runtime or an installer. The MSVC toolchain uses a static loader. The packaged binary targets Windows GNU.
+The [WebView2 Runtime](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution) is a separate Windows component. Neither Windows distribution ships Edge, a fixed-version browser runtime or a WebView2 installer. The MSI builds its installation helper from [Identity.cs](../installer/Identity.cs) using .NET Framework 4.8. The runtime and Direct3D libraries are Windows prerequisites and are not redistributed. The MSVC toolchain uses a static loader. The packaged binary targets Windows GNU.
 
 The optional native inference worker, third-party model files, adapters, NVIDIA driver, CUDA and related libraries are separately installed and are outside the distribution. See [local worker configuration](local-worker.md).
 
@@ -60,6 +60,6 @@ The [copyright notice](../COPYRIGHT) identifies the copyright holder and the lic
 
 ### Distributing the Windows build
 
-Make `hren-studio-0.1.0-source.zip` available alongside `HREN-Studio-0.1.0-win64.zip` at no additional charge. Keep the corresponding source accessible while distributing the binary. The Windows archive includes [source directions](../SOURCE.txt), the copyright notice, license and [third-party notices](../THIRD-PARTY-NOTICES.txt). The source archive includes build scripts, instructions and the lockfile. See section 6(d) of the [GPL](../LICENSE).
+Make `hren-studio-0.1.0-source.zip` available alongside `HREN-Studio-0.1.0-win64.zip` and `HREN-Studio-0.1.0-win64.msi` at no additional charge. Keep the corresponding source accessible while distributing the binary. Each Windows package includes [source directions](../SOURCE.txt), the copyright notice, license and [third-party notices](../THIRD-PARTY-NOTICES.txt). The source archive includes build scripts, instructions and the lockfile. See section 6(d) of the [GPL](../LICENSE).
 
 To fetch the Windows dependency sources from the extracted source tree, run `cargo fetch --locked --target x86_64-pc-windows-gnu`. The [inventory](dependencies.csv) gives direct URLs and SHA-256 digests for individual source archives. Verify continued availability and provide a mirror if necessary. Keep separately installed runtimes and model files under their own terms.

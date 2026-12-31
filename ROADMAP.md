@@ -14,7 +14,7 @@ The alpha supports local classifiers, a jointly trained dense mixture, six named
 
 1. Store independent weight snapshots for graph comparisons and export evaluation tables.
 2. Support named checkpoint locations and optional retention limits.
-3. Evaluate GPU and CPU backends on the same fixtures, including memory pressure and numerical tolerances.
+3. Test additional GPU vendors and Windows drivers, measure the effect of batch size and refine automatic device selection.
 4. Explore model interchange with an explicit feature and label contract.
 
 No delivery dates or quality gains are assumed.
