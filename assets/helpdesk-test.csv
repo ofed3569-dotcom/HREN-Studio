@@ -1,0 +1,25 @@
+text,label
+Is there a tracking link for this shipment,Delivery
+Our parcel is three days late,Delivery
+Who will deliver my package tomorrow,Delivery
+Could you check my delivery status,Delivery
+Заказ ещё в пути,Delivery
+Подскажите новый срок доставки,Delivery
+Курьер не привёз посылку,Delivery
+Пришлите номер для отслеживания заказа,Delivery
+I see two charges on my credit card,Billing
+Was my payment accepted yesterday,Billing
+Could you email the invoice today,Billing
+Why does the receipt show a different amount,Billing
+Деньги с карты списали повторно,Billing
+Мне нужна копия чека,Billing
+Помогите провести платёж,Billing
+Как скачать счёт после оплаты,Billing
+Where do I mail a damaged product,Returns
+Is it possible to exchange the shoes,Returns
+How soon can I get my money back,Returns
+The wrong size arrived and I want a refund,Returns
+Мне прислали не тот размер,Returns
+Когда вернут деньги за товар,Returns
+Можно ли оформить обмен,Returns
+Пришлите бланк для возврата,Returns

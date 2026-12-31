@@ -81,6 +81,16 @@ pub(super) fn apply(
             let id = number(&v["id"])?;
             p.by_id(id)?;
             p.experts.retain(|e| e.id != id);
+            p.variants
+                .retain(|v| !v.graph.nodes.iter().any(|n| n.expert == Some(id)));
+            if p.mixture.as_ref().is_some_and(|m| m.experts.contains(&id)) {
+                p.mixture = None;
+                for n in &mut p.graph.nodes {
+                    if n.mode.as_deref() == Some("mixture") {
+                        n.mode = Some("mean".into());
+                    }
+                }
+            }
             p.graph.nodes.retain(|n| n.expert != Some(id));
             p.graph.edges.retain(|e| {
                 [e.from, e.to]

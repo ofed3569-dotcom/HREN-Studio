@@ -1,7 +1,11 @@
 // Copyright (c) 2026 me@olegfed.ru
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-HREN-Commercial
 
-use crate::{project::Project, system};
+use crate::{
+    network::mixture,
+    project::{Mixture, Project},
+    system,
+};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -35,6 +39,75 @@ impl Training {
 
     pub(super) fn progress(&self) -> Value {
         self.progress.lock().unwrap().clone()
+    }
+
+    /// Work on a private candidate until the gate and every expert are valid.
+    pub(super) fn joint(&self, p: &mut Project) -> Result<()> {
+        const EPOCHS: usize = 8;
+        let ids = p.graph.parallel_members(&p.experts)?;
+        if p.variants.iter().any(|v| v.graph.uses_gate()) {
+            ensure!(
+                p.mixture.as_ref().is_some_and(|m| m.experts == ids),
+                "mixture_variant"
+            );
+        }
+        let mut data = vec![];
+        let mut seen = std::collections::BTreeMap::new();
+        let mut models = vec![];
+        let mut bytes = 0;
+        for &id in &ids {
+            let e = p.by_id(id)?;
+            ensure!(e.remaining == 0, "paused");
+            models.push(e.model.clone());
+            for sample in &e.data {
+                if let Some(label) = seen.insert(&sample.text, &sample.label) {
+                    ensure!(label == &sample.label, "conflict");
+                } else {
+                    bytes += sample.text.len() + sample.label.len();
+                    ensure!(data.len() < 2000 && bytes <= 4 * 1024 * 1024, "joint_limit");
+                    data.push(sample.clone());
+                }
+            }
+        }
+        ensure!(!data.is_empty(), "dataset");
+        let labels: std::collections::BTreeSet<_> = data.iter().map(|s| &s.label).collect();
+        ensure!(labels.len() == models[0].labels.len(), "dataset");
+        let start = Instant::now();
+        let report = |done: usize, loss: Option<f32>| {
+            let elapsed = start.elapsed().as_secs_f64();
+            let eta = (done > 0).then(|| elapsed * (EPOCHS - done) as f64 / done as f64);
+            *self.progress.lock().unwrap() = json!({"done":done,"total":EPOCHS,"elapsed":elapsed,
+                  "loss":loss,"rss":system::rss(),"eta":eta});
+        };
+        report(0, None);
+        let gate = mixture::train(
+            &mut models,
+            &data,
+            EPOCHS,
+            || self.stop.load(Ordering::Acquire),
+            |done, loss| report(done, Some(loss)),
+        )
+        .map_err(|error| match error.to_string().as_str() {
+            "Mixture training exceeds the CPU work limit" => anyhow::anyhow!("joint_limit"),
+            "cancelled" => error,
+            _ => error.context("train"),
+        })?;
+        ensure!(!self.stop.load(Ordering::Acquire), "cancelled");
+        for (id, model) in ids.iter().zip(models) {
+            p.experts
+                .iter_mut()
+                .find(|e| e.id == *id)
+                .context("missing_expert")?
+                .model = model;
+        }
+        p.mixture = Some(Mixture { experts: ids, gate });
+        p.graph
+            .nodes
+            .iter_mut()
+            .find(|n| n.kind == "aggregate")
+            .context("mixture_shape")?
+            .mode = Some("mixture".into());
+        p.graph.validate_with(&p.experts, p.mixture.as_ref())
     }
 
     pub(super) fn run(&self, p: &mut Project, id: u32, path: &Path) -> Result<bool> {

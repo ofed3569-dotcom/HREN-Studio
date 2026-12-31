@@ -299,3 +299,208 @@ fn stop_checkpoint_and_resume_after_restart() -> Result<()> {
     assert_eq!(final_state["project"]["experts"][0]["remaining"], 0);
     Ok(())
 }
+
+#[test]
+fn neural_mixture_updates_only_selected_experts_and_round_trips() -> Result<()> {
+    let files = Temp::new();
+    let app = Studio::new(&files.0)?;
+    let call = |name: &str, v: Value| app.request(name, &v, &files);
+    let initial = call("demo", Value::Null)?;
+    let graph = Graph::parallel(&[3, 1]);
+    let input = json!({"graph":graph});
+    call("saveVariant", json!({"graph":graph,"name":"Mean"}))?;
+    let result = call("trainMixture", input)?;
+    let project = &result["project"];
+    assert_eq!(project["mixture"]["experts"], json!([1, 3]));
+    assert_eq!(project["experts"][1], initial["project"]["experts"][1]);
+    assert_eq!(project["experts"][0]["epochs"], 20);
+    assert_eq!(project["experts"][2]["epochs"], 20);
+    let g = &project["graph"];
+    let question = "My package is late";
+    let query = json!({"graph":g,"text":question});
+    let pred = call("predict", query.clone())?;
+    let result = &pred["result"];
+    assert_eq!(result["active"], result["total"]);
+    assert_eq!(
+        result["total"].as_u64().unwrap(),
+        8323 + 16515 + project["mixture"]["params"].as_u64().unwrap()
+    );
+    call("save", json!({"graph":g}))?;
+    let p = Project::load(&files.choose("hren", false).unwrap())?;
+    let m = p.mixture.as_ref().unwrap();
+    let (distribution, weights) = hren_studio::network::mixture::predict(
+        &m.gate,
+        &[&p.experts[0].model, &p.experts[2].model],
+        question,
+    )?;
+    for (got, value) in result["probabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(distribution)
+    {
+        assert!((got.as_f64().unwrap() - f64::from(value)).abs() < 1e-6);
+    }
+    for step in result["trace"].as_array().unwrap() {
+        if let Some(id) = step["expert"].as_u64() {
+            assert_eq!(step["weight"], json!(weights[usize::from(id == 3)]));
+        }
+    }
+    assert!(p.graph.run(&p.experts, question).is_err());
+    let restored = Studio::new(&files.0)?;
+    let recovered = restored.request("open", &Value::Null, &files)?;
+    assert_eq!(recovered["project"]["variants"][0]["name"], "Mean");
+    let again = restored.request("predict", &query, &files)?;
+    assert_eq!(again["result"]["probabilities"], result["probabilities"]);
+    let mut invalid = p.clone();
+    invalid.mixture.as_mut().unwrap().experts.reverse();
+    assert!(invalid.validate().is_err());
+    call("saveVariant", json!({"name":"Gate","graph":g}))?;
+    let before = call("state", Value::Null)?;
+    assert!(call("trainMixture", json!({"graph":Graph::parallel(&[2,3])})).is_err());
+    assert_eq!(call("state", Value::Null)?, before);
+    let removed = call("remove", json!({"graph":g,"id":1}))?;
+    assert_eq!(removed["project"]["variants"], json!([]));
+    assert!(removed["project"]["mixture"].is_null());
+    Ok(())
+}
+
+#[test]
+fn variants_evaluate_the_same_rows_without_mutating_the_project() -> Result<()> {
+    let files = Temp::new();
+    let app = Studio::new(&files.0)?;
+    let call = |name: &str, v: Value| app.request(name, &v, &files);
+    let demo = call("demo", Value::Null)?;
+    let graph = &demo["project"]["graph"];
+    let variant = Graph::parallel(&[2]);
+    for i in 0..6 {
+        let saved = call(
+            "saveVariant",
+            json!({"graph":variant,"name":format!("Test {i}")}),
+        )?;
+        assert_eq!(saved.as_array().unwrap().len(), i + 1);
+    }
+    assert!(call("saveVariant", json!({"name":"Too many","graph":variant})).is_err());
+    let edited = call(
+        "saveVariant",
+        json!({"name":" Test 0 ","graph":Graph::parallel(&[1])}),
+    )?;
+    assert_eq!(edited.as_array().unwrap().len(), 6);
+    assert_eq!(edited[0]["graph"], json!(Graph::parallel(&[1])));
+    call("removeVariant", json!({"name":"Test 5"}))?;
+    let before = call("state", Value::Null)?;
+    let data = call("evaluate", json!({"graph":graph,"demo":true}))?;
+    assert_eq!(data["systems"].as_array().unwrap().len(), 6);
+    for system in data["systems"].as_array().unwrap() {
+        assert_eq!(system["total"], 24);
+        assert!(
+            system["macroF1"]
+                .as_f64()
+                .is_some_and(|x| (0.0..=1.0).contains(&x))
+        );
+        for row in system["matrix"].as_array().unwrap() {
+            assert_eq!(
+                row.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|n| n.as_u64().unwrap())
+                    .sum::<u64>(),
+                8
+            );
+        }
+    }
+    let file = files.choose("csv", false).unwrap();
+    for (row, error) in [
+        ("  Where is my ORDER  ,Delivery", "eval_overlap"),
+        ("One,Billing", "eval_duplicate"),
+    ] {
+        fs::write(
+            &file,
+            format!("text,label\nOne,Billing\nTwo,Delivery\nThree,Returns\n{row}\n"),
+        )?;
+        assert_eq!(
+            call("evaluate", json!({"graph":graph}))
+                .unwrap_err()
+                .to_string(),
+            error
+        );
+    }
+    assert_eq!(call("state", Value::Null)?, before);
+    Ok(())
+}
+
+#[test]
+fn independent_checkpoints_survive_same_project_name_and_allow_selective_removal() -> Result<()> {
+    let files = Temp::new();
+    let app = Studio::new(&files.0)?;
+    let call = |name: &str, v: Value| app.request(name, &v, &files);
+    let mut cfg = config(2);
+    cfg["checkpoint"] = json!(1);
+    for name in ["First", "Second"] {
+        call("new", json!({"name":"Same: project"}))?;
+        call(
+            "add",
+            json!({"name":name,"kind":"word","source":"example","graph":blank(),"config":cfg}),
+        )?;
+    }
+    let slots = call("state", Value::Null)?["checkpoints"].clone();
+    assert_eq!(slots.as_array().unwrap().len(), 2);
+    let first = call("recover", json!({"slot":slots[1]["id"]}))?;
+    assert_eq!(first["project"]["experts"][0]["name"], "First");
+    assert_eq!(first["saved"], false);
+    assert!(call("dropCheckpoint", json!({"slot":"../unrelated"})).is_err());
+    let left = call("dropCheckpoint", json!({"slot":slots[1]["id"]}))?;
+    assert_eq!(left.as_array().unwrap().len(), 1);
+    let restarted = Studio::new(&files.0)?;
+    let restored = restarted.request("recover", &Value::Null, &files)?;
+    assert_eq!(restored["project"]["experts"][0]["name"], "Second");
+    Ok(())
+}
+
+#[test]
+fn old_project_without_optional_fields_still_loads() -> Result<()> {
+    let f = Temp::new();
+    let path = f.choose("hren", false).unwrap();
+    fs::write(
+        &path,
+        r#"{"format":1,"name":"Previous","experts":[],"graph":{"nodes":[],"edges":[]}}"#,
+    )?;
+    let p = Project::load(&path)?;
+    assert!(p.mixture.is_none() && p.variants.is_empty());
+    p.save(&f.0.join("checkpoint.hren"))?;
+    let app = Studio::new(&f.0)?;
+    assert_eq!(
+        app.request("recover", &Value::Null, &f)?["project"]["name"],
+        "Previous"
+    );
+    Ok(())
+}
+
+#[test]
+fn local_help_desk_replies_follow_the_graph_and_reuse_the_generator() -> Result<()> {
+    let f = Temp::new();
+    let app = Studio::new(&f.0)?;
+    let p = app.request("demo", &Value::Null, &f)?;
+    let ask = |text: &str, ru: bool| {
+        app.request(
+            "reply",
+            &json!({"graph":p["project"]["graph"],"text":text,"ru":ru}),
+            &f,
+        )
+    };
+    let a = ask("Please send my invoice", false)?;
+    assert_eq!(a["cold"], true);
+    assert_eq!(a["class"], "Billing");
+    assert!(a["text"].as_str().unwrap().contains("invoice"));
+    assert_eq!(a["result"]["active"], 33161);
+    let b = ask("Когда придёт моя посылка", true)?;
+    assert_eq!(b["cold"], false);
+    assert_eq!(b["class"], "Delivery");
+    assert!(b["text"].as_str().unwrap().contains("доставки"));
+    assert!(b["generator_params"].as_u64().unwrap() > 0);
+    assert_eq!(
+        p["project"],
+        app.request("state", &Value::Null, &f)?["project"]
+    );
+    Ok(())
+}

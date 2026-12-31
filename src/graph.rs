@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-HREN-Commercial
 
 //! Ordered execution of a bounded, typed directed acyclic graph.
-use crate::project::Expert;
-use anyhow::{Result, ensure};
+use crate::project::{Expert, Mixture};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -46,6 +46,8 @@ pub struct Step {
     pub mode: Option<String>,
     pub probabilities: Vec<f32>,
     pub raw: Vec<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weight: Option<f32>,
     pub port: Option<u8>,
 }
 #[derive(Serialize, Debug)]
@@ -115,9 +117,9 @@ impl Graph {
                 n.keyword
                     .as_ref()
                     .is_none_or(|s| n.kind == "router" && s.len() <= 512)
-                    && n.mode
-                        .as_deref()
-                        .is_none_or(|s| n.kind == "aggregate" && matches!(s, "vote" | "mean")),
+                    && n.mode.as_deref().is_none_or(
+                        |s| n.kind == "aggregate" && matches!(s, "vote" | "mean" | "mixture")
+                    ),
                 "node"
             );
         }
@@ -209,22 +211,89 @@ impl Graph {
         Ok(order)
     }
 
+    /// A dense gate is only defined on a single flat parallel ensemble.
+    pub fn parallel_members(&self, experts: &[Expert]) -> Result<Vec<u32>> {
+        self.order(experts)?;
+        let mut ids: Vec<_> = self.nodes.iter().filter_map(|n| n.expert).collect();
+        ids.sort_unstable();
+        ensure!(
+            (2..=8).contains(&ids.len()) && self.nodes.len() == ids.len() + 3,
+            "mixture_shape"
+        );
+        let agg = self
+            .nodes
+            .iter()
+            .find(|n| n.kind == "aggregate")
+            .context("mixture_shape")?;
+        let source = self
+            .nodes
+            .iter()
+            .find(|n| n.kind == "input")
+            .context("terminals")?;
+        let edge = |a, b| self.edges.iter().any(|e| e.from == a && e.to == b);
+        ensure!(
+            self.nodes
+                .iter()
+                .filter(|n| n.expert.is_some())
+                .all(|n| edge(source.id, n.id) && edge(n.id, agg.id))
+                && self.edges.len() == 2 * ids.len() + 1,
+            "mixture_shape"
+        );
+        Ok(ids)
+    }
+
+    pub fn uses_gate(&self) -> bool {
+        self.nodes
+            .iter()
+            .any(|n| n.mode.as_deref() == Some("mixture"))
+    }
+
+    pub fn validate_with(&self, experts: &[Expert], mixture: Option<&Mixture>) -> Result<()> {
+        if self.uses_gate() {
+            let ids = self.parallel_members(experts)?;
+            ensure!(mixture.is_some_and(|m| m.experts == ids), "mixture_missing");
+        } else {
+            self.order(experts)?;
+        }
+        Ok(())
+    }
+
     pub fn validate(&self, experts: &[Expert]) -> Result<()> {
-        self.order(experts).map(drop)
+        self.validate_with(experts, None)
     }
 
     pub fn run(&self, experts: &[Expert], text: &str) -> Result<Prediction> {
+        self.run_with(experts, text, None)
+    }
+
+    pub fn run_with(
+        &self,
+        experts: &[Expert],
+        text: &str,
+        mixture: Option<&Mixture>,
+    ) -> Result<Prediction> {
         let start = std::time::Instant::now();
         ensure!(!text.trim().is_empty() && text.len() <= 16384, "input");
         let order = self.order(experts)?;
         let mut trace: Vec<Step> = vec![];
-        let mut active = 0;
+        let mut coefficients = BTreeMap::new();
+        let mut gate_params = 0;
+        if self.uses_gate() {
+            self.validate_with(experts, mixture)?;
+            let m = mixture.context("mixture_missing")?;
+            let weights = m.gate.predict(text).context("mixture_missing")?;
+            ensure!(weights.len() == m.experts.len(), "mixture_missing");
+            coefficients.extend(m.experts.iter().copied().zip(weights));
+            gate_params = m.gate.params();
+        }
+        let mut active = gate_params;
         let mut labels = vec![];
         let total = experts
             .iter()
             .filter(|e| self.nodes.iter().any(|n| n.expert == Some(e.id)))
             .map(|e| e.model.params())
-            .sum();
+            .sum::<usize>()
+            + gate_params;
         for n in order {
             let inputs: Vec<&[f32]> = self
                 .edges
@@ -247,6 +316,7 @@ impl Graph {
                 mode: n.mode.clone(),
                 probabilities: vec![],
                 raw: vec![],
+                weight: n.expert.and_then(|id| coefficients.get(&id).copied()),
                 port: None,
             };
             match n.kind.as_str() {
@@ -273,6 +343,16 @@ impl Graph {
                         step.mode = Some("refine".into());
                         combine(&[inputs[0], &step.raw], false)
                     };
+                }
+                "aggregate" if n.mode.as_deref() == Some("mixture") => {
+                    let mut weighted = vec![0.0; labels.len()];
+                    for s in trace.iter().filter(|s| s.expert.is_some()) {
+                        let weight = s.weight.context("mixture_missing")?;
+                        for (out, score) in weighted.iter_mut().zip(&s.raw) {
+                            *out += weight * score;
+                        }
+                    }
+                    step.probabilities = weighted;
                 }
                 "aggregate" => {
                     step.probabilities = combine(&inputs, n.mode.as_deref() == Some("vote"))

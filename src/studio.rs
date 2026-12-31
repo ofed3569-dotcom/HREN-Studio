@@ -1,7 +1,9 @@
 // Copyright (c) 2026 me@olegfed.ru
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-HREN-Commercial
 
+mod evaluation;
 mod experts;
+mod recovery;
 mod request;
 mod session;
 mod training;

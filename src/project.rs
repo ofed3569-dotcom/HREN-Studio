@@ -33,11 +33,29 @@ pub struct Expert {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
+pub struct Variant {
+    pub name: String,
+    pub graph: Graph,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Mixture {
+    pub experts: Vec<u32>,
+    pub gate: Network,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct Project {
     pub format: u32,
     pub name: String,
     pub experts: Vec<Expert>,
     pub graph: Graph,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<Variant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mixture: Option<Mixture>,
 }
 
 pub fn name_ok(name: &str) -> Result<()> {
@@ -142,6 +160,8 @@ impl Project {
             name: name.trim().into(),
             experts: vec![],
             graph: Graph::default(),
+            variants: vec![],
+            mixture: None,
         })
     }
     pub fn demo() -> Result<Self> {
@@ -215,10 +235,45 @@ impl Project {
                 ensure!(size <= 20 * MIB, "size");
             }
         }
+        ensure!(self.variants.len() <= 6, "variant_limit");
+        let mut used = std::collections::BTreeSet::new();
+        for variant in &self.variants {
+            name_ok(&variant.name)?;
+            ensure!(
+                variant.name == variant.name.trim() && used.insert(&variant.name),
+                "name"
+            );
+            variant
+                .graph
+                .validate_with(&self.experts, self.mixture.as_ref())?;
+        }
+        if let Some(m) = &self.mixture {
+            m.gate.validate().context("mixture_missing")?;
+            ensure!(
+                (2..=8).contains(&m.experts.len())
+                    && m.experts.windows(2).all(|w| w[0] < w[1])
+                    && m.gate.epochs > 0
+                    && m.gate.kind == "hybrid"
+                    && m.gate.labels
+                        == (1..=m.experts.len())
+                            .map(|i| format!("expert-{i}"))
+                            .collect::<Vec<_>>(),
+                "mixture_missing"
+            );
+            let labels = &self.by_id(m.experts[0])?.model.labels;
+            for &id in &m.experts {
+                let e = self.by_id(id)?;
+                ensure!(
+                    e.model.epochs > 0 && e.model.labels == *labels,
+                    "incompatible"
+                );
+            }
+        }
         self.graph.check_draft(&self.experts)
     }
     pub fn summary(&self) -> Value {
-        json!({"name":self.name,"experts":self.experts.iter().map(Expert::summary).collect::<Vec<_>>(),"graph":self.graph})
+        let mixture=self.mixture.as_ref().map(|m| json!({"experts":m.experts,"params":m.gate.params(),"loss":m.gate.loss,"bytes":m.gate.bytes()}));
+        json!({"name":self.name,"experts":self.experts.iter().map(Expert::summary).collect::<Vec<_>>(),"graph":self.graph,"variants":self.variants,"mixture":mixture})
     }
     pub fn load(path: &Path) -> Result<Self> {
         let p: Self = read_json(path, FILE_LIMIT)?;

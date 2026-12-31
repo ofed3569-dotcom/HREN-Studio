@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-HREN-Commercial
 
 use super::{
-    Files,
+    Files, evaluation,
     experts::{self, Mutation},
+    recovery,
     request::{SessionCommand, graph, number, safe_pick, string},
     training::Training,
 };
 use crate::{
     graph::Graph,
     network::{Sample, parse_csv},
-    project::{Project, check_memory, read_json, read_limited, write_json},
+    project::{Project, Variant, check_memory, name_ok, read_json, read_limited, write_json},
     system,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -30,6 +31,8 @@ pub(super) struct Session {
     file: Option<PathBuf>,
     csv: Option<Vec<Sample>>,
     recent: Recent,
+    checkpoint: Option<PathBuf>,
+    replies: Option<crate::replies::ReplyModel>,
 }
 
 impl Session {
@@ -41,10 +44,6 @@ impl Session {
             recent,
             ..Default::default()
         })
-    }
-
-    fn checkpoint_path(&self) -> PathBuf {
-        self.home.join("checkpoint.hren")
     }
 
     fn remember(&mut self, path: PathBuf) -> bool {
@@ -63,8 +62,9 @@ impl Session {
             .take(8)
             .map(|p| p.file_name().unwrap_or_default().to_string_lossy())
             .collect();
+        let slots = recovery::list(&self.home);
         json!({"project":self.project.as_ref().map(Project::summary),"saved":self.file.is_some(),"recent":recent,
-        "recovery":self.checkpoint_path().is_file()})
+        "recovery":!slots.is_empty(),"checkpoints":slots})
     }
 
     pub(super) fn request(
@@ -94,6 +94,7 @@ impl Session {
                     demo
                 };
                 self.project = Some(p);
+                self.checkpoint = None;
                 self.file = None;
                 self.csv = None;
             }
@@ -105,7 +106,7 @@ impl Session {
                         .get(number(&v["index"])? as usize)
                         .context("open")?
                         .clone(),
-                    SessionCommand::Recover => self.checkpoint_path(),
+                    SessionCommand::Recover => recovery::selected(&self.home, v["slot"].as_str())?,
                     _ => {
                         let Some(file) = safe_pick(files, "hren", false)? else {
                             return Ok(Value::Null);
@@ -119,12 +120,109 @@ impl Session {
                     "extension"
                 );
                 let p = Project::load(&file)?;
+                self.checkpoint = None;
                 self.project = Some(p);
                 self.csv = None;
                 self.file = None;
                 if cmd != SessionCommand::Recover {
                     recent_ok = self.remember(file);
                 }
+            }
+            SessionCommand::DropCheckpoint => {
+                let slot = string(&v["slot"])?;
+                ensure!(slot != "legacy", "checkpoint");
+                let path = recovery::selected(&self.home, Some(slot))?;
+                std::fs::remove_file(&path).context("checkpoint")?;
+                if self.checkpoint.as_ref() == Some(&path) {
+                    self.checkpoint = None
+                }
+                return Ok(json!(recovery::list(&self.home)));
+            }
+            SessionCommand::SaveVariant | SessionCommand::RemoveVariant => {
+                let p = self.project.as_mut().context("project")?;
+                let name = string(&v["name"])?.trim();
+                name_ok(name)?;
+                if cmd == SessionCommand::SaveVariant {
+                    let graph = graph(&v["graph"])?;
+                    graph.validate_with(&p.experts, p.mixture.as_ref())?;
+                    if let Some(s) = p.variants.iter_mut().find(|s| s.name == name) {
+                        s.graph = graph;
+                    } else {
+                        ensure!(p.variants.len() < 6, "variant_limit");
+                        p.variants.push(Variant {
+                            name: name.into(),
+                            graph,
+                        });
+                    }
+                } else {
+                    let i = p
+                        .variants
+                        .iter()
+                        .position(|v| v.name == name)
+                        .context("name")?;
+                    p.variants.remove(i);
+                }
+                return Ok(json!(p.variants));
+            }
+            SessionCommand::Reply => {
+                let p = self.project.as_ref().context("project")?;
+                let g = graph(&v["graph"])?;
+                let text = string(&v["text"])?;
+                let start = std::time::Instant::now();
+                let result = g.run_with(&p.experts, text, p.mixture.as_ref())?;
+                ensure!(
+                    result.labels == ["Billing", "Delivery", "Returns"],
+                    "reply_labels"
+                );
+                let max = result
+                    .probabilities
+                    .iter()
+                    .copied()
+                    .fold(f32::NEG_INFINITY, f32::max);
+                let mut top = result
+                    .probabilities
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, score)| **score == max);
+                let class = top.next().context("no_result")?.0;
+                ensure!(top.next().is_none(), "reply_tie");
+                let label = &result.labels[class];
+                let cold = self.replies.is_none();
+                if cold {
+                    check_memory(system::available(), 8 * 1024 * 1024)?;
+                    self.replies = Some(crate::replies::ReplyModel::train().context("train")?);
+                }
+                let model = self.replies.as_ref().context("model")?;
+                let answer = model
+                    .generate(label, text, v["ru"] == true)
+                    .context("no_result")?;
+                return Ok(json!({"text":answer,"class":label,"cold":cold,
+                    "generator_params":model.params(),"generator_bytes":model.bytes(),"result":result,
+                    "elapsed_ms":start.elapsed().as_secs_f64()*1000.,"rss":system::rss()}));
+            }
+            SessionCommand::Evaluate => {
+                let p = self.project.as_ref().context("project")?;
+                let data = if v["demo"] == true {
+                    parse_csv(evaluation::EXAMPLES)?
+                } else {
+                    let Some(file) = safe_pick(files, "csv", false)? else {
+                        return Ok(Value::Null);
+                    };
+                    let bytes = read_limited(&file, 4 * 1024 * 1024)?;
+                    parse_csv(std::str::from_utf8(&bytes).context("csv")?).context("csv")?
+                };
+                return evaluation::compare(p, &graph(&v["graph"])?, &data);
+            }
+            SessionCommand::TrainMixture => {
+                training.reset();
+                check_memory(system::available(), 96 * 1024 * 1024)?;
+                let mut p = self.project.as_ref().context("project")?.clone();
+                p.graph = graph(&v["graph"])?;
+                p.validate()?;
+                training.joint(&mut p)?;
+                p.validate()?;
+                self.project = Some(p);
+                self.csv = None;
             }
             SessionCommand::Csv => {
                 let Some(path) = safe_pick(files, "csv", false)? else {
@@ -140,7 +238,6 @@ impl Session {
                 let p = self.project.as_mut().context("project")?;
                 let draft = graph(&v["graph"])?;
                 draft.check_draft(&p.experts)?;
-                p.graph = draft;
                 let file = if v["copy"] == true || self.file.is_none() {
                     let Some(path) = safe_pick(files, "hren", true)? else {
                         return Ok(Value::Null);
@@ -149,7 +246,15 @@ impl Session {
                 } else {
                     self.file.clone().unwrap()
                 };
-                self.project.as_ref().unwrap().save(&file)?;
+                let previous = std::mem::replace(&mut p.graph, draft);
+                if let Err(e) = p.save(&file) {
+                    p.graph = previous;
+                    return Err(e);
+                }
+                if self.file.is_some() && self.file.as_ref() != Some(&file) {
+                    self.checkpoint = None;
+                }
+
                 recent_ok = self.remember(file);
             }
             SessionCommand::Validate | SessionCommand::Predict => {
@@ -160,11 +265,11 @@ impl Session {
                     graph(&v["graph"])?
                 };
                 if cmd == SessionCommand::Validate {
-                    g.validate(&p.experts)?;
+                    g.validate_with(&p.experts, p.mixture.as_ref())?;
                     return Ok(json!(true));
                 }
                 let text = string(&v["text"])?;
-                let result = g.run(&p.experts, text)?;
+                let result = g.run_with(&p.experts, text, p.mixture.as_ref())?;
                 let baseline = if v["compare"].is_number() {
                     Some(Graph::parallel(&[number(&v["compare"])?]).run(&p.experts, text)?)
                 } else {
@@ -187,7 +292,14 @@ impl Session {
                 }
                 p.validate()?;
                 if let Mutation::Train(id) = mutation {
-                    stopped = training.run(&mut p, id, &self.checkpoint_path())?;
+                    if self.checkpoint.is_none() {
+                        self.checkpoint = Some(recovery::allocate(&self.home, &p.name)?);
+                    }
+                    stopped = training.run(
+                        &mut p,
+                        id,
+                        self.checkpoint.as_deref().context("checkpoint")?,
+                    )?;
                 }
                 self.project = Some(p);
                 self.csv = None;
