@@ -30,9 +30,11 @@ export class StudioViewModel {
   target = 'graph';
   compare = '';
   output = null;
+  evaluation = null;
   previous = null;
   active = [];
   chat = [];
+  replies = [];
   #revision = 0;
   #request;
   #pending = false;
@@ -59,6 +61,8 @@ export class StudioViewModel {
     this.dirty = dirty;
     this.active = [];
     this.output = null;
+    this.evaluation = null;
+    this.replies = [];
     this.previous = null;
     this.compare = '';
     this.target = 'graph';
@@ -100,7 +104,7 @@ export class StudioViewModel {
 
   async editExpert(command, args) {
     return this.#exclusive(async () => {
-      if (['add','train','resume'].includes(command)) this.#training = {stopping:false};
+      if (['add','train','resume','trainMixture'].includes(command)) this.#training = {stopping:false};
       try {
         const result = await this.#request(command, {...args, graph: this.project.graph});
         if (result) this.#adopt(result, true);
@@ -143,6 +147,36 @@ export class StudioViewModel {
     });
   }
 
+  async changeVariant(name, graph) {
+    return this.#exclusive(async () => {
+      const variants = await this.#request(graph ? 'saveVariant' : 'removeVariant', {name, graph});
+      this.project.variants = variants;
+      this.dirty = true;
+      this.evaluation = null;
+      return variants;
+    });
+  }
+
+  async dropCheckpoint(slot) {
+    return this.#exclusive(async () => {
+      const items = await this.#request('dropCheckpoint', {slot});
+      this.state.checkpoints = items;
+      this.state.recovery = items.length > 0;
+    });
+  }
+
+  async evaluate(demo) {
+    return this.#exclusive(async () => {
+      const revision = this.#revision;
+      const result = await this.#request('evaluate', {graph:this.project.graph, demo});
+      if (!result || revision !== this.#revision) return null;
+      this.evaluation = result;
+      this.output = null;
+      this.active = [];
+      return result;
+    });
+  }
+
   async exportExpert(id) {
     return this.#exclusive(() => this.#request('export', {id}));
   }
@@ -160,12 +194,14 @@ export class StudioViewModel {
   #invalidate() {
     if (this.output) this.previous = this.output;
     this.output = null;
+    this.evaluation = null;
     this.active = [];
     this.#revision++;
   }
 
   setGraph(graph) {
     this.#invalidate();
+    this.replies = [];
     this.project.graph = graph;
     this.dirty = true;
   }
@@ -198,9 +234,22 @@ export class StudioViewModel {
       // A late response cannot overwrite a subsequent edit or selection.
       if (revision !== this.#revision) return null;
       if (this.output) this.previous = this.output;
+      this.evaluation = null;
       this.output = {...data, text, target, compare: baseline};
       this.active = graphMode ? data.result.trace.map(step => step.id) : [];
       return data;
+    });
+  }
+
+  async reply(question, ru) {
+    return this.#exclusive(async () => {
+      const revision=this.#revision;
+      const response=await this.#request('reply',{graph:this.project.graph,text:question,ru});
+      if(revision!==this.#revision)return null;
+      this.active=response.result.trace.map(step=>step.id);
+      this.replies.push({q:question,...response});
+      if(this.replies.length>30)this.replies.shift();
+      return response;
     });
   }
 

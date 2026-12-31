@@ -151,3 +151,13 @@ progress::-webkit-progress-value{background:var(--accent)}
 .about pre{font:13px/1.5 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:36vh;overflow:auto;background:var(--bg);padding:12px;margin:9px 0 0}
 
 .about .terms{color:var(--text);font-size:15px;line-height:1.35;overflow-wrap:anywhere}
+
+.restore{border-bottom:1px solid var(--border);padding:6px 0}
+.restore button:first-child{text-align:left}
+.restore small{display:block;color:var(--muted)}
+.play details p,.home details p,.result p{margin:12px 0;line-height:1.55}
+.scrollTable{overflow-x:auto;max-width:100%;margin-top:16px}
+.scrollTable table{border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums;width:100%}
+.scrollTable td,.scrollTable th{padding:7px 5px;text-align:right;border-bottom:1px solid var(--border)}
+.scrollTable th{text-align:left;overflow-wrap:anywhere;min-width:44px}
+.scrollTable caption{text-align:left;color:var(--muted);padding:4px 0}

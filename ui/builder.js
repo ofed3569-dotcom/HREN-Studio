@@ -6,7 +6,7 @@
   const graphModel = typeof module !== 'undefined' && module.exports
     ? require('./graph-model.js')
     : window.HrenGraphModel;
-  const { W, H, clamp, port, edgeKey, TEMPLATE_MINIMUMS, GraphModel } = graphModel;
+  const { W, H, clamp, port, edgeKey, TEMPLATE_MINIMUMS, VARIANT_LIMIT, GraphModel, TopologyVariants } = graphModel;
 
   const glyphs = {
     input: '<path d="M4 12h14m-5-5 5 5-5 5M5 5H3v14h2"/>',
@@ -17,6 +17,7 @@
     plus: '<path d="M12 5v14M5 12h14"/>',
     minus: '<path d="M5 12h14"/>',
     chevron: '<path d="m7 10 5 5 5-5"/>',
+    layers: '<path d="m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/>',
     templates: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
     connect: '<path d="m10 13 4-4m-6-2 2-2a4 4 0 0 1 6 6l-2 2m2 4-2 2a4 4 0 0 1-6-6l2-2"/>',
     arrange: '<rect x="3" y="9" width="5" height="6" rx="1"/><rect x="16" y="3" width="5" height="6" rx="1"/><rect x="16" y="15" width="5" height="6" rx="1"/><path d="M8 12h4V6h4m-4 6v6h4"/>',
@@ -37,7 +38,9 @@
   function mountBuilder(root, api) {
     const { tr, escape: esc, project } = api;
     const experts = project.experts || [];
-    const model = new GraphModel(project.graph || { nodes: [], edges: [] }, experts);
+    const model = new GraphModel(project.graph || { nodes: [], edges: [] }, experts, project.mixture ?? null);
+    const variants = new TopologyVariants(project.variants || [], api.saveVariant, api.removeVariant);
+    let mixtureBusy = false;
     let active = new Set(api.active || []);
     let selected = null, edgeSelected = null, drag = null, openMenu = null;
     let camera = { x: 0, y: 0, scale: 1 };
@@ -64,6 +67,7 @@
       <div class="hb-toolbar"><div class="hb-tools">
         <button type="button" class="ghost hb-tool hb-add" data-hb-action="add-menu" aria-expanded="false">${icon('plus')}<span>${t('Add node', 'Добавить узел')}</span>${icon('chevron')}</button>
         <button type="button" class="ghost hb-tool hb-labeled" data-hb-action="templates" aria-expanded="false" title="${t('Templates', 'Шаблоны')}">${icon('templates')}<span>${t('Templates', 'Шаблоны')}</span>${icon('chevron')}</button>
+        <button type="button" class="ghost hb-tool hb-labeled" data-hb-action="variants" aria-expanded="false" title="${t('Topology variants', 'Варианты топологии')}" aria-label="${t('Topology variants', 'Варианты топологии')}">${icon('layers')}<span>${t('Variants', 'Варианты')}</span>${icon('chevron')}</button>
         <span class="hb-divider"></span>
         ${tool('auto', 'connect', 'Auto Connect', 'Автосвязи', true)}
         ${tool('arrange', 'arrange', 'Auto arrange', 'Выровнять', true)}
@@ -150,6 +154,7 @@
       if (node.kind === 'input') return tr('Text input', 'Входной текст');
       if (node.kind === 'output') return tr('Prediction', 'Прогноз');
       if (node.kind === 'router') return node.keyword || tr('Set keyword', 'Задайте слово');
+      if (node.mode === 'mixture') return tr('Dense mixture', 'Плотная смесь');
       return node.mode === 'vote' ? tr('Majority vote', 'Голосование') : tr('Mean score', 'Усреднение');
     }
     function nodeName(node) {
@@ -207,7 +212,22 @@
       } else if (node.kind === 'router') {
         fields = `<label class="hb-field">${t('Keyword', 'Ключевое слово')}<input data-hb-field="keyword" value="${esc(node.keyword || '')}" placeholder="${t('Enter keyword', 'Введите слово')}"/></label><p class="hb-field-note">${t('Matches a substring without regard to case.', 'Ищет подстроку без учёта регистра.')}</p><div class="hb-branches"><div><i></i>${t('Keyword found', 'Есть совпадение')}</div><div><i></i>${t('Otherwise', 'Иначе')}</div></div>`;
       } else if (node.kind === 'aggregate') {
-        fields = `<label class="hb-field">${t('Aggregation mode', 'Режим агрегации')}<select data-hb-field="mode"><option value="mean" ${node.mode !== 'vote' ? 'selected' : ''}>${t('Mean score', 'Усреднение')}</option><option value="vote" ${node.mode === 'vote' ? 'selected' : ''}>${t('Majority vote', 'Голосование')}</option></select></label>`;
+        const mixture = model.mixtureInfo(node.id);
+        fields = `<label class="hb-field">${t('Aggregation mode', 'Режим агрегации')}<select data-hb-field="mode">
+          <option value="mean" ${!['vote', 'mixture'].includes(node.mode) ? 'selected' : ''}>${t('Mean score', 'Усреднение')}</option>
+          <option value="vote" ${node.mode === 'vote' ? 'selected' : ''}>${t('Majority vote', 'Голосование')}</option>
+          ${mixture || node.mode === 'mixture' ? `<option value="mixture" ${node.mode === 'mixture' ? 'selected' : ''} ${!mixture?.trained ? 'disabled' : ''}>${t('Dense mixture', 'Плотная смесь')}</option>` : ''}
+        </select></label>`;
+        if (mixture) {
+          fields += `<div class="hb-mixture-panel"><strong>${t('Joint training', 'Совместное обучение')}</strong>
+            <p>${t('Train the experts and their gate jointly.', 'Обучите экспертов и их шлюз совместно.')}</p>
+            ${mixture.trained ? `<div class="hb-mixture-metrics">${propertyRow(tr('Gate parameters', 'Параметры шлюза'), Number(mixture.params).toLocaleString())}${propertyRow(tr('Loss', 'Потери'), Number.isFinite(mixture.loss) ? mixture.loss.toPrecision(4) : '—')}</div>` : ''}
+            <button type="button" class="ghost hb-mixture-train" data-hb-action="train-mixture" ${mixtureButtonDisabled() ? 'disabled' : ''}>${icon('expert')}<span>${mixtureBusy ? t('Training…', 'Обучение…') : mixture.trained ? t('Train again', 'Обучить повторно') : t('Train mixture', 'Обучить смесь')}</span></button>
+          </div>`;
+        }
+        if (node.mode === 'mixture' && !mixture?.trained) {
+          fields += `<p class="hb-mixture-warning">${t('No trained mixture matches this graph.', 'Для этого графа нет подходящей обученной смеси.')}</p>`;
+        }
       }
       inspector.innerHTML = `${heading}${propertyHeading(node.kind, nodeName(node), node.kind === 'expert' ? kindNames[node.kind] : '')}<div class="hb-field-area"><p class="hb-node-description">${esc(descriptions[node.kind] || '')}</p>${fields}<div class="hb-inspect-links">${propertyRow(tr('Inputs', 'Входы'), model.graph.edges.filter(e => e.to === node.id).length)}${propertyRow(tr('Outputs', 'Выходы'), model.graph.edges.filter(e => e.from === node.id).length)}</div><button class="ghost hb-delete" type="button" data-hb-action="delete">${icon('trash')}${t('Remove node', 'Удалить узел')}</button></div>`;
     }
@@ -217,6 +237,30 @@
       button('undo').disabled = !model.canUndo; button('redo').disabled = !model.canRedo;
       button('arrange').disabled = model.graph.nodes.length < 2; button('auto').disabled = experts.length === 0;
     }
+    function mixtureButtonDisabled() {
+      return mixtureBusy || status !== 'ready' || typeof api.trainMixture !== 'function';
+    }
+    function updateMixtureButton() {
+      const control = button('train-mixture');
+      if (!control) return;
+      control.disabled = mixtureButtonDisabled();
+      control.querySelector('span').textContent = mixtureBusy ? tr('Training…', 'Обучение…') :
+        model.mixtureInfo(selected)?.trained ? tr('Train again', 'Обучить повторно') : tr('Train mixture', 'Обучить смесь');
+    }
+    async function trainMixture() {
+      if (!model.mixtureInfo(selected) || mixtureButtonDisabled()) return false;
+      mixtureBusy = true; updateMixtureButton();
+      try {
+        await api.trainMixture();
+        return true;
+      } catch (error) {
+        if (!disposed) api.notify(error?.message || String(error));
+        return false;
+      } finally {
+        mixtureBusy = false;
+        if (!disposed) updateMixtureButton();
+      }
+    }
     function updateStatus() {
       const el = app.querySelector('.hb-validation');
       const message = status === 'ready' ? tr('Graph ready to test', 'Граф готов к проверке') : status === 'checking' ? tr('Checking graph…', 'Проверка графа…') : validationMessage;
@@ -224,6 +268,8 @@
       el.innerHTML = `${icon(status === 'ready' ? 'check' : status === 'checking' ? 'info' : 'alert')}<span>${esc(message)}</span>`;
       el.title = message; const run = button('run');
       run.disabled = status !== 'ready'; run.title = status === 'ready' ? tr('Open Playground with this graph', 'Открыть граф для тестирования') : message;
+      updateMixtureButton();
+      updateVariantControls();
     }
     function refresh() { renderNodes(); renderEdges(); renderInspector(); renderEmpty(); updateCounts(); updateStatus(); }
     function scheduleValidation() {
@@ -276,11 +322,94 @@
       let items = '';
       if (type === 'templates') {
         items = `<div class="hb-menu-title">${t('Graph templates', 'Шаблоны графа')}</div>${templates.map(([name, title, description, min]) => `<button type="button" class="hb-menu-item" data-hb-template="${name}" ${experts.length < min ? 'disabled' : ''}><div class="hb-menu-icon">${icon(name === 'routed' ? 'router' : name === 'parallel' ? 'aggregate' : name === 'hierarchical' ? 'arrange' : 'connect')}</div><span><strong>${esc(title)}</strong><small>${esc(description)}${experts.length < min ? ` · ${t('Requires', 'Нужно экспертов')} ${min}` : ''}</small></span></button>`).join('')}`;
+      } else if (type === 'variants') {
+        items = `<div class="hb-menu-title hb-variant-title"><span>${t('Topology variants', 'Варианты топологии')}</span><span class="hb-variant-count"></span></div>
+          <p class="hb-variant-note">${t('Variants share the same expert weights.', 'Варианты используют общие веса экспертов.')}</p>
+          <form class="hb-variant-form" data-hb-variant-form>
+            <label for="hb-variant-name">${t('Variant name', 'Название варианта')}</label>
+            <div class="hb-variant-form-row"><input id="hb-variant-name" data-hb-variant-name autocomplete="off" placeholder="${t('e.g. Parallel', 'Например, Ансамбль')}"/><button class="ghost hb-variant-save" type="submit">${t('Save', 'Сохранить')}</button></div>
+            <div class="hb-variant-hint" aria-live="polite"></div>
+          </form><div class="hb-variant-list"></div>`;
       } else {
         items = `<div class="hb-menu-title">${t('Structure', 'Структура')}</div><div class="hb-menu-grid">${['input', 'output', 'router', 'aggregate'].map(kind => `<button type="button" class="hb-menu-item" data-hb-kind="${kind}" ${model.addNodeIssue(kind) ? 'disabled' : ''}><div class="hb-menu-icon">${icon(kind)}</div><strong>${esc(kindNames[kind])}</strong></button>`).join('')}</div><div class="hb-menu-title">${t('Expert models', 'Модели экспертов')}</div>${experts.map(expert => `<button type="button" class="hb-menu-item" data-hb-expert="${expert.id}" ${model.addNodeIssue('expert', expert.id) ? 'disabled' : ''}><div class="hb-menu-icon">${icon('expert')}</div><span><strong>${esc(expert.name)}</strong><small>${esc(api.kindName(expert.kind))}${!model.expertAvailable(expert.id) ? ` · ${t('on canvas', 'на графе')}` : ''}</small></span></button>`).join('')}<button class="hb-menu-item hb-create-expert" type="button" data-hb-action="new-expert">${icon('plus')}<strong>${t('Create expert', 'Создать эксперта')}</strong></button>`;
       }
-      menuLayer.innerHTML = `<div class="hb-menu" role="menu">${items}</div>`;
+      menuLayer.innerHTML = `<div class="hb-menu" ${type === 'variants' ? `role="dialog" aria-label="${t('Topology variants', 'Варианты топологии')}"` : 'role="menu"'}>${items}</div>`;
       menuPosition(menuLayer.firstElementChild, trigger);
+      if (type === 'variants') {
+        renderVariantList();
+        updateVariantControls();
+        menuLayer.querySelector('[data-hb-variant-name]').focus({ preventScroll: true });
+      }
+    }
+    function renderVariantList() {
+      const list = menuLayer.querySelector('.hb-variant-list');
+      if (!list) return;
+      const focused = document.activeElement;
+      const focusInList = list.contains(focused);
+      const oldName = focusInList ? focused.dataset.hbRemoveVariant ?? focused.dataset.hbLoadVariant : null;
+      const removeFocus = focusInList && focused.hasAttribute('data-hb-remove-variant');
+      list.innerHTML = variants.entries.map(({ name, graph }) => `<div class="hb-variant-row">
+        <button type="button" class="hb-menu-item" data-hb-load-variant="${esc(name)}" title="${t('Load variant', 'Загрузить вариант')}"><div class="hb-menu-icon">${icon('graph')}</div><span><strong>${esc(name)}</strong><small>${graph.nodes.filter(n => n.kind === 'expert').length} ${t('experts', 'эксперт(а)')} · ${graph.edges.length} ${t('links', 'св.')}</small></span></button>
+        <button type="button" class="ghost hb-variant-remove" data-hb-remove-variant="${esc(name)}" title="${t('Remove variant', 'Удалить вариант')}" aria-label="${t('Remove variant', 'Удалить вариант')}: ${esc(name)}">${icon('trash')}</button>
+      </div>`).join('') || `<div class="hb-variant-empty">${t('No saved variants yet.', 'Сохранённых вариантов пока нет.')}</div>`;
+      menuLayer.querySelector('.hb-variant-count').textContent = `${variants.entries.length}/${VARIANT_LIMIT}`;
+      if (focusInList) {
+        const selector = removeFocus ? '[data-hb-remove-variant]' : '[data-hb-load-variant]';
+        const matching = [...list.querySelectorAll(selector)].find(el => (el.dataset.hbRemoveVariant ?? el.dataset.hbLoadVariant) === oldName);
+        if (matching) matching.focus({ preventScroll: true });
+        else (list.querySelector(selector) || menuLayer.querySelector('[data-hb-variant-name]')).focus();
+      }
+    }
+    function updateVariantControls() {
+      const input = menuLayer.querySelector('[data-hb-variant-name]');
+      if (!input) return;
+      const save = menuLayer.querySelector('.hb-variant-save');
+      const issue = variants.saveIssue(input.value);
+      save.disabled = Boolean(issue) || status !== 'ready';
+      save.setAttribute('aria-disabled', String(variants.busy || save.disabled));
+      save.textContent = variants.find(input.value.trim()) ? tr('Update', 'Обновить') : tr('Save', 'Сохранить');
+      for (const control of menuLayer.querySelectorAll('[data-hb-load-variant],[data-hb-remove-variant]'))
+        control.setAttribute('aria-disabled', String(variants.busy));
+      const hint = menuLayer.querySelector('.hb-variant-hint');
+      hint.textContent = ['variantLimit', 'variantUnavailable', 'variantNameInvalid'].includes(issue) ? issues[issue] :
+        status === 'invalid' ? tr('Complete the graph before saving a variant.', 'Завершите граф перед сохранением варианта.') : '';
+    }
+    async function editVariants(operation, successMessage) {
+      updateVariantControls();
+      try {
+        const { issue } = await operation;
+        if (disposed) return false;
+        if (issue) { api.notify(issues[issue]); return false; }
+        renderVariantList();
+        api.notify(successMessage);
+        return true;
+      } catch (error) {
+        if (!disposed) api.notify(error?.message || String(error));
+        return false;
+      } finally {
+        if (!disposed) updateVariantControls();
+      }
+    }
+    function saveVariant(name) {
+      return editVariants(variants.save(name, model.snapshot()), tr('Topology variant saved', 'Вариант топологии сохранён'));
+    }
+    function removeVariant(name) {
+      return editVariants(variants.remove(name), tr('Topology variant removed', 'Вариант топологии удалён'));
+    }
+    function replaceTopology(graph) {
+      selected = null; edgeSelected = null;
+      if (model.replace(graph)) publish();
+      else refresh();
+      fit();
+    }
+    function loadVariant(name) {
+      if (variants.busy) return false;
+      const item = variants.find(name);
+      if (!item) { api.notify(issues.variantMissing); return false; }
+      closeMenu();
+      replaceTopology(item.graph);
+      stage.focus({ preventScroll: true });
+      return true;
     }
     async function applyTemplate(name) {
       const replacement = model.template(name, tr('urgent', 'срочно'));
@@ -288,10 +417,7 @@
       if (!replacement) { api.notify(tr('Add more expert models first.', 'Сначала добавьте модели экспертов.')); return; }
       if (model.graph.nodes.length && !(await api.confirm(tr('Replace the current graph with this template?', 'Заменить текущий граф выбранным шаблоном?')))) return;
       if (disposed) return;
-      selected = null; edgeSelected = null;
-      if (model.replace(replacement)) publish();
-      else refresh();
-      fit();
+      replaceTopology(replacement);
     }
     function autoConnect() {
       if (!experts.length) return;
@@ -328,7 +454,8 @@
     }
     function action(name) {
       switch (name) {
-        case 'templates': case 'add-menu': openPopover(name); break;
+        case 'templates': case 'variants': case 'add-menu': openPopover(name); break;
+        case 'train-mixture': void trainMixture(); break;
         case 'new-expert': closeMenu(); api.add(); break;
         case 'auto': autoConnect(); break;
         case 'arrange': if (model.arrange()) publish(); fit(); break;
@@ -345,14 +472,25 @@
     }
     function onClick(event) {
       const target = event.target.closest('button');
-      if (target?.disabled) return;
+      if (target?.disabled || target?.getAttribute('aria-disabled') === 'true') return;
       if (target?.dataset.hbAction) action(target.dataset.hbAction);
       else if (target?.dataset.hbTemplate) void applyTemplate(target.dataset.hbTemplate);
+      else if (target?.dataset.hbLoadVariant !== undefined) loadVariant(target.dataset.hbLoadVariant);
+      else if (target?.dataset.hbRemoveVariant !== undefined) void removeVariant(target.dataset.hbRemoveVariant);
       else if (target?.dataset.hbKind) { closeMenu(); addNode(target.dataset.hbKind); }
       else if (target?.dataset.hbExpert) { closeMenu(); addNode('expert', Number(target.dataset.hbExpert)); }
     }
+    function onVariantInput(event) {
+      if (event.target.matches('[data-hb-variant-name]')) updateVariantControls();
+    }
+    function onVariantSubmit(event) {
+      if (!event.target.matches('[data-hb-variant-form]')) return;
+      event.preventDefault();
+      const input = event.target.querySelector('[data-hb-variant-name]');
+      if (status === 'ready' && !variants.busy && !variants.saveIssue(input.value)) void saveVariant(input.value);
+    }
     function outside(event) {
-      if (openMenu && !menuLayer.contains(event.target) && !event.target.closest('[data-hb-action="templates"], [data-hb-action="add-menu"]')) closeMenu();
+      if (openMenu && !menuLayer.contains(event.target) && !event.target.closest('[data-hb-action="templates"], [data-hb-action="variants"], [data-hb-action="add-menu"]')) closeMenu();
     }
     function onFieldChange(event) {
       const field = event.target.dataset.hbField, node = findNode(selected);
@@ -422,7 +560,14 @@
       expert: tr('The expert is unavailable or already on the canvas.', 'Эксперт недоступен или уже есть на графе.'),
       keyword: tr('The keyword is too long.', 'Слишком длинное ключевое слово.'),
       field: tr('Invalid property value.', 'Недопустимое значение свойства.'),
-      position: tr('Invalid node position.', 'Недопустимое положение узла.')
+      position: tr('Invalid node position.', 'Недопустимое положение узла.'),
+      mixture: tr('Train a matching mixture before selecting this mode.', 'Сначала обучите смесь для этого графа.'),
+      variantName: tr('Enter a variant name.', 'Введите название варианта.'),
+      variantNameInvalid: tr('Use up to 64 characters without control characters.', 'Название до 64 символов без управляющих знаков.'),
+      variantLimit: tr('Six variants saved. Use an existing name to update.', 'Сохранено шесть вариантов. Введите существующее название для обновления.'),
+      variantUnavailable: tr('Saving variants is unavailable.', 'Сохранение вариантов недоступно.'),
+      variantBusy: tr('A variant operation is in progress.', 'Выполняется операция с вариантом.'),
+      variantMissing: tr('This variant is no longer available.', 'Этот вариант больше недоступен.')
     };
     function finishLink(current, event) {
       const target = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-hb-port]');
@@ -459,6 +604,12 @@
     }
     function onKey(event) {
       if (drag || document.querySelector('dialog[open]')) return;
+      if (openMenu && event.key === 'Escape') {
+        event.preventDefault();
+        const trigger = button(openMenu);
+        closeMenu(); trigger?.focus(); return;
+      }
+      if (openMenu === 'variants' && menuLayer.contains(event.target)) return;
       if (event.key === 'Enter' && event.target.matches?.('[data-hb-field="keyword"]')) {
         event.preventDefault(); event.target.blur(); return;
       }
@@ -474,6 +625,7 @@
       else if ((key === 'enter' || key === ' ') && event.target.closest?.('[data-hb-node]')) { event.preventDefault(); chooseNode(+event.target.closest('[data-hb-node]').dataset.hbNode); revealProperties(); }
     }
     app.addEventListener('click', onClick); app.addEventListener('change', onFieldChange);
+    app.addEventListener('input', onVariantInput); app.addEventListener('submit', onVariantSubmit);
     document.addEventListener('pointerdown', outside); document.addEventListener('keydown', onKey);
     stage.addEventListener('pointerdown', pointerDown); stage.addEventListener('pointermove', pointerMove);
     stage.addEventListener('pointerup', pointerEnd); stage.addEventListener('pointercancel', pointerEnd);
@@ -489,11 +641,12 @@
       if (openMenu) menuPosition(menuLayer.firstElementChild, button(openMenu));
     });
     observer.observe(stage); refresh(); fit(); scheduleValidation();
-    api.onMount?.({action,addNode,chooseNode,chooseEdge,revealProperties,applyTemplate});
+    api.onMount?.({action,addNode,chooseNode,chooseEdge,revealProperties,applyTemplate,saveVariant,removeVariant,loadVariant,trainMixture});
     return () => {
       disposed = true; clearTimeout(checkTimer); observer.disconnect();
       document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', onKey);
       app.removeEventListener('click', onClick); app.removeEventListener('change', onFieldChange);
+      app.removeEventListener('input', onVariantInput); app.removeEventListener('submit', onVariantSubmit);
       stage.removeEventListener('pointerdown', pointerDown); stage.removeEventListener('pointermove', pointerMove);
       stage.removeEventListener('pointerup', pointerEnd); stage.removeEventListener('pointercancel', pointerEnd);
       stage.removeEventListener('wheel', onWheel);

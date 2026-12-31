@@ -100,6 +100,43 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
     vm.dirty=false;await act('open');check(vm.project.name==='Help desk'&&vm.project.graph.nodes.length===6,'Reload');
     await act('test-1');vm.setQuery('Where is my delivery?');playground();await act('run');
     check(vm.output.result.trace.length===3,'Single expert test');
+
+    // Test the new work against the same saved models, including restoration.
+    go('builder');await wait(380);
+    const aggregate=vm.project.graph.nodes.find(n=>n.kind==='aggregate').id;
+    window.canvasTest.action('variants');
+    check(await window.canvasTest.saveVariant('Mean'),'Save named graph');
+    await frame('variants');
+    window.canvasTest.action('variants');
+    window.canvasTest.chooseNode(aggregate);
+    const fit=window.canvasTest.trainMixture();
+    check(dialog.open,'Confirm joint training');
+    await act('approve');
+    check(await fit && vm.project.mixture?.params>0,'Train neural gate');
+    check(vm.project.experts.every(e=>e.epochs===20),'Update participating experts');
+    vm.selectSystem('graph');vm.setQuery('Please send my invoice');go('playground');await act('run');
+    const weights=vm.output.result.trace.filter(s=>s.weight!=null).map(s=>s.weight);
+    check(weights.length===3&&Math.abs(weights.reduce((a,b)=>a+b)-1)<1e-5,'Normalized gate weights');
+    await frame('mixture');
+    await act('evaluate-demo');
+    check(vm.evaluation?.systems.length===2&&vm.evaluation.systems[0].total===24,'Held-out comparison');
+    await frame('comparison');
+    vm.selectSystem('reply');playground();$('query').value='Please send my invoice';await act('run');
+    check(vm.replies.length===1 && vm.replies[0].class==='Billing','Local generation');
+    await frame('replies');
+    await save();await act('open');
+    check(vm.project.mixture?.experts.length===3 && vm.project.variants.length===1,'Gate and variants reload');
+    appearance('ru','light');go('builder');await wait(300);
+    window.canvasTest.chooseNode(aggregate);window.canvasTest.revealProperties();await frame('gate-ru');
+    check(window.canvasTest.loadVariant('Mean'),'Load saved variant');
+    check(vm.project.graph.nodes.find(n=>n.kind==='aggregate').mode==='mean','Return to averaging');
+    window.canvasTest.action('undo');
+    check(vm.project.graph.nodes.find(n=>n.kind==='aggregate').mode==='mixture','Undo variant change');
+    check(await window.canvasTest.removeVariant('Mean'),'Remove variant');
+    go('experts');await act('train-1');await act('next');await act('profile-custom');
+    $('cfg-epochs').value='1';$('cfg-checkpoint').value='1';await act('start');
+    check(vm.state.checkpoints.length===1,'Project checkpoint');
+    go('home');view.querySelector('details').open=true;await frame('checkpoints-ru');
     report.ok=true;
   }catch(e){report.error=e.message;report.at=String(e.stack).slice(0,500)}
   window.ipc.postMessage('report:'+JSON.stringify(report));

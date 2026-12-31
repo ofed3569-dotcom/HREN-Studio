@@ -107,7 +107,7 @@ function settings(){view.innerHTML=screens.settings(vm,lang,theme)}
 function playground(){
   if(!vm.project)vm.selectSystem('chat');
   view.innerHTML=screens.playground(vm);
-  if(vm.target==='chat')$('chatlog').scrollTop=$('chatlog').scrollHeight;
+  if(['chat','reply'].includes(vm.target))$('chatlog').scrollTop=$('chatlog').scrollHeight;
 }
 async function loadProject(cmd,args={}){
   if(cmd!=='new' && !(await discard()))return;
@@ -138,6 +138,13 @@ function builder(){
     onMount:window.previewMode?(api=>window.canvasTest=api):null,
     change:graph=>{vm.setGraph(graph);header()},
     validate:graph=>vm.validateGraph(graph),
+    saveVariant:async(name,graph)=>{const items=await vm.changeVariant(name,graph);header();return items},
+    removeVariant:async name=>{const items=await vm.changeVariant(name);header();return items},
+    trainMixture:async()=>{
+      if(await ask(t('Train the gate and update all connected experts for 8 epochs? Saved variants use the same weights. Save a project copy first to keep the current weights.',
+        'Обучить шлюз и обновить веса всех подключённых экспертов за 8 эпох? Варианты используют общие веса. Для сохранения прежних весов сначала сохраните копию проекта.'),
+        t('Train together','Обучить вместе')))await training('trainMixture',{});
+    },
     run:()=>{vm.selectSystem('graph');go('playground')},
     add:()=>{go('experts');wizard()},notify,confirm:ask});
 }
@@ -169,7 +176,7 @@ function wizardView(n){
       ${edit.profile==='custom'?`<div class="two">${input('epochs',t('Epochs','Эпохи'),1,1000)}${input('rate',t('Learning rate','Скорость обучения'),0.0000001,1,'any')}
       ${input('batch',t('Batch size','Размер пакета'),1,1024)}${field(t('Optimizer','Оптимизатор'),`<select id="cfg-optimizer">${opt('adam','Adam',c.optimizer==='adam')}${opt('sgd','SGD',c.optimizer==='sgd')}</select>`)}</div>
       <details><summary>${t('Advanced','Дополнительно')}</summary><div class="two">${input('accumulation',t('Batches per update','Пакетов на шаг'),1,1024)}${input('checkpoint',t('Save every N epochs','Сохранять через N эпох'),0,1000)}</div>
-      <small>${t('0 disables periodic saves. A checkpoint replaces the previous local snapshot.','0 отключает периодическую запись. Новая контрольная точка заменяет предыдущую.')}</small></details>`:
+      <small>${t('0 disables periodic saves. Saves replace the checkpoint for this editing session.','0 отключает периодическую запись. Обновляется точка текущего сеанса проекта.')}</small></details>`:
       `<p>${t('Training epochs','Число эпох')} · ${c.epochs}</p>`}
       <p class="small break">${esc(edit.name)} · CPU · FP32</p>`;
   }
@@ -195,9 +202,10 @@ async function mutate(cmd,params){
 }
 async function training(cmd,args){
   if(blocking)return;
-  const title=args.name||vm.project.experts.find(e=>e.id===args.id)?.name;
+  const joint=cmd==='trainMixture';
+  const title=joint?t('Neural mixture','Нейросетевая смесь'):args.name||vm.project.experts.find(e=>e.id===args.id)?.name;
   blocking=true;
-  modal(t('Training','Обучение')+' · '+title,`<progress id="progress"></progress><p id="stat">${t('Preparing data…','Подготовка данных…')}</p><div class="metrics" id="meters"></div>`,button('stop',t('Stop and save checkpoint','Остановить и сохранить')),t('Final step','Последний шаг'));
+  modal(t('Training','Обучение')+' · '+title,`<progress id="progress"></progress><p id="stat">${t('Preparing data…','Подготовка данных…')}</p><div class="metrics" id="meters"></div>`,button('stop',joint?t('Cancel and discard updates','Отменить изменения'):t('Stop and save checkpoint','Остановить и сохранить')),t('Final step','Последний шаг'));
   let running=true;
   const clock=x=>x==null?'—':x.toFixed(2)+t(' s',' с');
   async function poll(){
@@ -215,14 +223,19 @@ async function training(cmd,args){
   try{
     const s=await vm.editExpert(cmd,args);
     warnRecent(s);
+    if(joint){
+      closeModal();
+      const msg=t('Mixture trained','Смесь обучена')+' · '+t('Loss','Потери')+' '+vm.project.mixture.loss.toFixed(5);
+      notify(msg);log(msg);return;
+    }
     const e=cmd==='add'?vm.project.experts.at(-1):vm.project.experts.find(e=>e.id===args.id);
     const msg=s.stopped?t('Paused at a checkpoint','Остановлено с сохранением'):t('Training complete','Обучение завершено');
     log(msg+' · '+e.name+' · '+t('Loss','Потери')+' '+(e.loss?.toFixed(6)??'—'));
     notify(msg+' · '+e.name);closeModal();
   }catch(e){
-    if(edit&&cmd!=='resume'){blocking=false;wizardView(3)}else closeModal();
+    if(!joint&&edit&&cmd!=='resume'){blocking=false;wizardView(3)}else closeModal();
     report(e)
-  }finally{blocking=false;running=false;go('experts')}
+  }finally{blocking=false;running=false;go(joint?'builder':'experts')}
 }
 function expertMenu(e){
   modal(e.name,`<p class="break">${kindName(e.kind)} · ${num(e.params)} ${t('parameters','параметров')}<br>${t('Training examples','Примеры обучения')} · ${num(e.samples)}<br>${t('Loss','Потери')} · ${e.loss?.toFixed(6)??'—'}</p><small class="break">${e.labels.map(esc).join(' · ')}</small>
@@ -241,7 +254,10 @@ async function run(){
   b.textContent=t('Running…','Выполняется…');
   blocking=true;
   try{
-    if(target==='chat'){
+    if(target==='reply'){
+      await vm.reply(q,lang==='ru');
+      playground();
+    }else if(target==='chat'){
       const options=$('choices').value.split('\n').map(s=>s.trim()).filter(Boolean);
       if(options.length===1||options.length>5||options.some(s=>[...s].length>1000))throw Error(t('Enter two to five options.','Введите от двух до пяти вариантов.'));
       await vm.sendMessage(q,options,(r,cuda)=>{
@@ -256,7 +272,7 @@ async function run(){
       log(t('Test completed','Тест выполнен')+' · '+data.result.elapsed_ms.toFixed(3)+t(' ms',' мс'));
     }
   }catch(e){$('playError').textContent=e.message;log(e.message)}
-  finally{blocking=false;controls.forEach(el=>el.disabled=false);b.innerHTML=icon('play')+esc(target==='chat'?t('Send','Отправить'):t('Run test','Запустить тест'))}
+  finally{blocking=false;controls.forEach(el=>el.disabled=false);b.innerHTML=icon('play')+esc(['chat','reply'].includes(target)?t('Send','Отправить'):t('Run test','Запустить тест'))}
 }
 let renaming;
 async function about(){
@@ -287,7 +303,30 @@ async function act(action){
       $('projectName').select();break;
     case 'new':await loadProject('new',{name:$('projectName').value});break;
     case 'recent':await loadProject('recent',{index:id});break;
-    case 'open':case 'recover':case 'demo':await loadProject(cmd);break;
+    case 'open':case 'demo':await loadProject(cmd);break;
+    case 'recover':await loadProject(cmd,{slot:arg});break;
+    case 'forget':{
+      const checkpoint=vm.state.checkpoints.find(item=>item.id===arg);
+      if(checkpoint&&await ask(t('Delete this checkpoint? ','Удалить эту контрольную точку? ')+checkpoint.name,t('Delete','Удалить'),true)){
+        await vm.dropCheckpoint(arg);home();
+      }
+      break;
+    }
+    case 'evaluate':{
+      const trigger=view.querySelector(`[data-action="${action}"]`);
+      blocking=true;view.inert=true;
+      const label=trigger.innerHTML;
+      trigger.textContent=t('Evaluating…','Идёт проверка…');$('playError').textContent='';
+      try{
+        const result=await vm.evaluate(arg==='demo');
+        if(result){
+          $('results').innerHTML=screens.resultPanel(vm);
+          $('results').scrollIntoView({block:'nearest'});
+        }
+      }catch(error){$('playError').textContent=error.message;log(error.message)}
+      finally{trigger.innerHTML=label;blocking=false;view.inert=false}
+      break;
+    }
     case 'save':case 'saveAs':await save(cmd==='saveAs');break;
     case 'add':wizard();break;
     case 'kind':edit.name=$('expertName').value;edit.kind=arg;wizardView(1);break;
@@ -321,7 +360,7 @@ async function act(action){
     case 'run':await run();break;
     case 'about':await about();break;
     case 'logs':modal(t('Session log','Журнал сеанса'),`<div class="logs">${logs.map(([time,msg])=>`<p>${time} · ${esc(msg)}</p>`).join('')||t('No entries yet.','Пока нет записей.')}</div>`);break;
-    case 'clearChat':vm.chat=[];playground();break;
+    case 'clearChat':if(vm.target==='reply'){vm.replies=[];vm.active=[]}else vm.chat=[];playground();break;
     case 'release':await vm.release();settings();notify(t('Models unloaded','Модели выгружены'));break;
   }
 }
@@ -344,8 +383,8 @@ document.addEventListener('change',ev=>{
   if(id==='compare'){vm.setComparison(value);$('results').innerHTML=screens.resultPanel(vm)}
 });
 document.addEventListener('input',ev=>{
-  if(ev.target.id==='query'&&vm.target!=='chat'){
-    const hadResult=Boolean(vm.output);
+  if(ev.target.id==='query'&&!['chat','reply'].includes(vm.target)){
+    const hadResult=Boolean(vm.output||vm.evaluation);
     vm.setQuery(ev.target.value);
     if(hadResult&&!vm.output)$('results').innerHTML=screens.resultPanel(vm);
   }

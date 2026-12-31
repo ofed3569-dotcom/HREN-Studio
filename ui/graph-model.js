@@ -130,16 +130,110 @@
     return Object.freeze(graph);
   }
 
+  const VARIANT_LIMIT = 6;
+
+  function freezeVariants(entries) {
+    return Object.freeze(entries.map(entry => Object.freeze({
+      name: entry.name, graph: freezeGraph(copy(entry.graph))
+    })));
+  }
+
+  class TopologyVariants {
+    #entries;
+    #save;
+    #remove;
+    #busy = false;
+
+    constructor(entries = [], saveVariant, removeVariant) {
+      this.#entries = freezeVariants(entries);
+      this.#save = saveVariant;
+      this.#remove = removeVariant;
+    }
+
+    get entries() { return this.#entries; }
+    get busy() { return this.#busy; }
+    find(name) { return this.#entries.find(entry => entry.name === name); }
+
+    saveIssue(name) {
+      if (typeof this.#save !== 'function') return 'variantUnavailable';
+      if (typeof name !== 'string' || !name.trim()) return 'variantName';
+      const normalized = name.trim();
+      if ([...normalized].length > 64 || /[\u0000-\u001f\u007f-\u009f]/u.test(normalized)) return 'variantNameInvalid';
+      if (!this.find(normalized) && this.#entries.length >= VARIANT_LIMIT) return 'variantLimit';
+      return null;
+    }
+
+    async save(name, graph) {
+      if (this.#busy) return { issue: 'variantBusy' };
+      const issue = this.saveIssue(name);
+      if (issue) return { issue };
+      this.#busy = true;
+      try {
+        this.#entries = freezeVariants(await this.#save(name.trim(), copy(graph)));
+        return {};
+      } finally {
+        this.#busy = false;
+      }
+    }
+
+    async remove(name) {
+      if (this.#busy) return { issue: 'variantBusy' };
+      if (typeof this.#remove !== 'function') return { issue: 'variantUnavailable' };
+      if (!this.find(name)) return { issue: 'variantMissing' };
+      this.#busy = true;
+      try {
+        this.#entries = freezeVariants(await this.#remove(name));
+        return {};
+      } finally {
+        this.#busy = false;
+      }
+    }
+  }
+
+  // A joint mixture has exactly one input, one output, and a single
+  // aggregation of independent expert predictions on shared classes.
+  function parallelExpertIds(graph, experts, aggregateId) {
+    const input = graph.nodes.filter(n => n.kind === 'input');
+    const output = graph.nodes.filter(n => n.kind === 'output');
+    const aggregate = graph.nodes.filter(n => n.kind === 'aggregate');
+    const leaves = graph.nodes.filter(n => n.kind === 'expert');
+    if (input.length !== 1 || output.length !== 1 || aggregate.length !== 1 ||
+        aggregate[0].id !== aggregateId || leaves.length < 2 || leaves.length > 8 ||
+        graph.nodes.length !== leaves.length + 3 ||
+        new Set(graph.nodes.map(n => n.id)).size !== graph.nodes.length) return null;
+    const ids = leaves.map(n => n.expert);
+    if (new Set(ids).size !== ids.length) return null;
+    const labels = ids.map(id => experts.find(expert => expert.id === id)?.labels);
+    if (!Array.isArray(labels[0]) || !labels[0].length ||
+        labels.some(row => !Array.isArray(row) || row.length !== labels[0].length ||
+          row.some((value, i) => value !== labels[0][i]))) return null;
+    const expected = new Set([edgeKey({ from: aggregateId, to: output[0].id })]);
+    for (const leaf of leaves) {
+      expected.add(edgeKey({ from: input[0].id, to: leaf.id }));
+      expected.add(edgeKey({ from: leaf.id, to: aggregateId }));
+    }
+    if (graph.edges.length !== expected.size ||
+        graph.edges.some(edge => !expected.delete(edgeKey(edge))) || expected.size) return null;
+    return ids;
+  }
+
+  function mixtureMatches(ids, mixture) {
+    if (!ids || !Array.isArray(mixture?.experts) || ids.length !== mixture.experts.length) return false;
+    return new Set(mixture.experts).size === ids.length && ids.every(id => mixture.experts.includes(id));
+  }
+
   class GraphModel {
     #graph;
     #experts;
+    #mixture;
     #history = [];
     #future = [];
     #move = null;
 
-    constructor(graph = { nodes: [], edges: [] }, experts = []) {
+    constructor(graph = { nodes: [], edges: [] }, experts = [], mixture = null) {
       this.#graph = freezeGraph(copy(graph));
       this.#experts = experts.slice();
+      this.#mixture = copy(mixture);
     }
 
     // The graph is a read-only view. Use snapshot() for a mutable copy.
@@ -164,6 +258,17 @@
     expertAvailable(expertId, exceptId = null) {
       return this.#experts.some(e => e.id === expertId) &&
         !this.#graph.nodes.some(n => n.id !== exceptId && n.kind === 'expert' && n.expert === expertId);
+    }
+
+    mixtureInfo(aggregateId) {
+      const expertIds = parallelExpertIds(this.#graph, this.#experts, aggregateId);
+      if (!expertIds) return null;
+      const trained = mixtureMatches(expertIds, this.#mixture);
+      return {
+        expertIds, trained,
+        params: trained ? this.#mixture.params : null,
+        loss: trained ? this.#mixture.loss : null
+      };
     }
 
     #record(before) {
@@ -269,7 +374,8 @@
       if (field === 'keyword' && node.kind === 'router') {
         if (typeof value !== 'string' || new TextEncoder().encode(value).length > 512) return { issue: 'keyword' };
       } else if (field === 'mode' && node.kind === 'aggregate') {
-        if (!['mean', 'vote'].includes(value)) return { issue: 'field' };
+        if (!['mean', 'vote', 'mixture'].includes(value)) return { issue: 'field' };
+        if (value === 'mixture' && !this.mixtureInfo(id)?.trained) return { issue: 'mixture' };
       } else if (field === 'expert' && node.kind === 'expert') {
         if (!this.expertAvailable(value, id)) return { issue: 'expert' };
       } else return { issue: 'field' };
@@ -308,7 +414,11 @@
     }
   }
 
-  const model = Object.freeze({ W, H, clamp, port, edgeKey, TEMPLATE_MINIMUMS, buildTemplate, arrangeGraph, connectionIssue, GraphModel });
+  const model = Object.freeze({
+    W, H, clamp, port, edgeKey, TEMPLATE_MINIMUMS, VARIANT_LIMIT,
+    buildTemplate, arrangeGraph, connectionIssue, parallelExpertIds, mixtureMatches,
+    GraphModel, TopologyVariants
+  });
   if (typeof window !== 'undefined') window.HrenGraphModel = model;
   if (typeof module !== 'undefined') module.exports = model;
 })();

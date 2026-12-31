@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const modelModule = require('../ui/graph-model.js');
-const { buildTemplate, arrangeGraph, connectionIssue, GraphModel, edgeKey } = modelModule;
+const { buildTemplate, arrangeGraph, connectionIssue, GraphModel, TopologyVariants, parallelExpertIds, mixtureMatches, VARIANT_LIMIT, edgeKey } = modelModule;
 assert.equal(require('../ui/builder.js').buildTemplate, buildTemplate);
 // Verify the classic-script path used by WebView2, with no CommonJS module.
 const browser = vm.createContext({ window: {}, TextEncoder });
@@ -172,4 +172,137 @@ assert.deepEqual(cycleModel.snapshot(), acyclic);
 const file=__dirname+'/graphs.json';
 if(process.argv.includes('--write')) fs.writeFileSync(file,JSON.stringify(graphs,null,2)+'\n');
 else assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')),graphs);
-console.log('All five UI templates match the Rust fixtures; graph operations and history passed.');
+// The learned gate is available only for the exact dense parallel
+// topology and the same set of expert identities with shared classes.
+const labeled = Array.from({length: 9}, (_, index) => ({id: index + 1, labels: ['a', 'b']}));
+const dense = buildTemplate('parallel', labeled.slice(0, 3));
+const aggregateId = dense.nodes.find(node => node.kind === 'aggregate').id;
+assert.deepEqual(parallelExpertIds(dense, labeled, aggregateId), [1, 2, 3]);
+const reversedEdges = {...dense, edges: dense.edges.slice().reverse().map(edge => ({...edge, port: 0}))};
+assert.deepEqual(parallelExpertIds(reversedEdges, labeled, aggregateId), [1, 2, 3]);
+assert.equal(parallelExpertIds(dense, labeled, -1), null);
+for (const name of ['single', 'sequential', 'routed', 'hierarchical']) {
+  const alternate = buildTemplate(name, labeled.slice(0, 3));
+  assert.equal(parallelExpertIds(alternate, labeled, alternate.nodes.find(n => n.kind === 'aggregate')?.id), null);
+}
+assert.equal(parallelExpertIds({...dense, edges: dense.edges.slice(1)}, labeled, aggregateId), null);
+assert.equal(parallelExpertIds({...dense, edges: [...dense.edges.slice(1), dense.edges.at(-1)]}, labeled, aggregateId), null);
+assert.equal(parallelExpertIds({...dense, edges: dense.edges.map((edge, i) => i ? edge : {...edge, port: 1})}, labeled, aggregateId), null);
+assert.equal(parallelExpertIds(dense, labeled.map(expert => expert.id === 2 ? {...expert, labels: ['b', 'a']} : expert), aggregateId), null);
+assert.equal(parallelExpertIds(dense, labeled.map(expert => expert.id === 2 ? {...expert, labels: []} : expert), aggregateId), null);
+assert.equal(parallelExpertIds(dense, labeled.filter(expert => expert.id !== 2), aggregateId), null);
+const eight = buildTemplate('parallel', labeled.slice(0, 8));
+assert.equal(parallelExpertIds(eight, labeled, eight.nodes.find(n => n.kind === 'aggregate').id).length, 8);
+const nine = buildTemplate('parallel', labeled);
+assert.equal(parallelExpertIds(nine, labeled, nine.nodes.find(n => n.kind === 'aggregate').id), null);
+const learned = {experts: [3, 1, 2], params: 64, loss: .22};
+assert(mixtureMatches([1, 2, 3], learned));
+assert(!mixtureMatches([1, 2, 3], {...learned, experts: [1, 2, 4]}));
+assert(!mixtureMatches([1, 2, 3], {...learned, experts: [1, 1, 2]}));
+assert(!mixtureMatches([1, 2, 3], null));
+const untrained = new GraphModel(dense, labeled);
+assert.equal(untrained.mixtureInfo(aggregateId).trained, false);
+assert.equal(untrained.setNodeField(aggregateId, 'mode', 'mixture').issue, 'mixture');
+assert.deepEqual(untrained.snapshot(), dense);
+assert(!untrained.canUndo);
+const gateModel = new GraphModel(dense, labeled, learned);
+assert.deepEqual(gateModel.mixtureInfo(aggregateId), {expertIds: [1, 2, 3], trained: true, params: 64, loss: .22});
+assert.equal(gateModel.setNodeField(aggregateId, 'mode', 'mixture').changed, true);
+const trainedGraph = gateModel.snapshot();
+assert.equal(gateModel.setNodeField(aggregateId, 'mode', 'vote').changed, true);
+assert.equal(gateModel.setNodeField(aggregateId, 'mode', 'mean').changed, true);
+assert.equal(gateModel.setNodeField(aggregateId, 'mode', 'mixture').changed, true);
+assert.deepEqual(gateModel.snapshot(), trainedGraph);
+assert(gateModel.stepHistory(true));
+assert.equal(gateModel.findNode(aggregateId).mode, 'mean');
+assert(gateModel.stepHistory(false));
+assert.equal(gateModel.findNode(aggregateId).mode, 'mixture');
+const firstExpertNode = gateModel.graph.nodes.find(n => n.kind === 'expert');
+assert.equal(gateModel.setNodeField(firstExpertNode.id, 'expert', 4).changed, true);
+assert.equal(gateModel.mixtureInfo(aggregateId).trained, false);
+assert.equal(gateModel.setNodeField(aggregateId, 'mode', 'mixture').issue, 'mixture');
+assert(gateModel.stepHistory(true));
+assert(gateModel.mixtureInfo(aggregateId).trained);
+const missingLink = gateModel.graph.edges[0];
+assert(gateModel.removeEdge(edgeKey(missingLink)));
+assert.equal(gateModel.mixtureInfo(aggregateId), null);
+assert.equal(gateModel.setNodeField(aggregateId, 'mode', 'mixture').issue, 'mixture');
+assert(gateModel.stepHistory(true));
+assert.deepEqual(gateModel.snapshot(), trainedGraph);
+
+// Named variants persist topology snapshots and never replace the model's
+// shared expert metadata. Loading and undo use the ordinary graph history.
+async function testVariants() {
+  let records = [];
+  let rejectNext = false;
+  let delay = null;
+  let calls = 0;
+  const variants = new TopologyVariants([], async (name, graph) => {
+    calls++;
+    assert.deepEqual(Object.keys(graph).sort(), ['edges', 'nodes']);
+    if (delay) await delay;
+    if (rejectNext) throw new Error('test save error');
+    const next = {name, graph};
+    const index = records.findIndex(entry => entry.name === name);
+    if (index >= 0) records[index] = next;
+    else records.push(next);
+    return records;
+  }, async name => {
+    if (rejectNext) throw new Error('test remove error');
+    records = records.filter(entry => entry.name !== name);
+    return records;
+  });
+  assert.equal(variants.saveIssue(''), 'variantName');
+  assert.equal(variants.saveIssue('   '), 'variantName');
+  assert.equal(variants.saveIssue('x'.repeat(65)), 'variantNameInvalid');
+  assert.equal(variants.saveIssue('a\tb'), 'variantNameInvalid');
+  assert.equal((await variants.save('Parallel', trainedGraph)).issue, undefined);
+  assert.deepEqual(variants.find('Parallel').graph, trainedGraph);
+  assert(Object.isFrozen(variants.find('Parallel').graph));
+  assert.equal((await variants.save('parallel', graphs.sequential)).issue, undefined);
+  assert.equal(variants.entries.length, 2);
+  assert.equal((await variants.save(' Parallel ', dense)).issue, undefined);
+  assert.equal(variants.entries.length, 2);
+  assert.deepEqual(variants.find('Parallel').graph, dense);
+  const loaded = new GraphModel(trainedGraph, labeled, learned);
+  assert(loaded.replace(variants.find('parallel').graph));
+  assert.deepEqual(loaded.snapshot(), graphs.sequential);
+  assert(loaded.stepHistory(true));
+  assert.deepEqual(loaded.snapshot(), trainedGraph);
+  assert.equal(loaded.mixtureInfo(aggregateId).trained, true);
+  for (let i = variants.entries.length; i < VARIANT_LIMIT; i++)
+    assert.equal((await variants.save('Variant ' + i, dense)).issue, undefined);
+  assert.equal(variants.entries.length, 6);
+  assert.equal((await variants.save('Seventh', dense)).issue, 'variantLimit');
+  assert.equal((await variants.save('Parallel', trainedGraph)).issue, undefined);
+  assert.deepEqual(variants.find('Parallel').graph, trainedGraph);
+  assert.equal((await variants.remove('parallel')).issue, undefined);
+  assert(!variants.find('parallel'));
+  assert(variants.find('Parallel'));
+  assert.equal(variants.entries.length, 5);
+  assert.equal((await variants.remove('absent')).issue, 'variantMissing');
+  rejectNext = true;
+  await assert.rejects(variants.save('Rejected', dense), /test save error/);
+  await assert.rejects(variants.remove('Parallel'), /test remove error/);
+  assert.equal(variants.entries.length, 5);
+  assert(!variants.busy);
+  rejectNext = false;
+  let release;
+  delay = new Promise(resolve => { release = resolve; });
+  const pending = variants.save('Last', dense);
+  assert(variants.busy);
+  const before = calls;
+  assert.equal((await variants.save('Duplicate', dense)).issue, 'variantBusy');
+  assert.equal((await variants.remove('Parallel')).issue, 'variantBusy');
+  assert.equal(calls, before);
+  release();
+  assert.equal((await pending).issue, undefined);
+  assert(!variants.busy);
+  assert.equal(variants.entries.length, 6);
+}
+testVariants().then(() => {
+  console.log('All five UI templates match the Rust fixtures; graph operations, history, variants and dense mixture passed.');
+}).catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

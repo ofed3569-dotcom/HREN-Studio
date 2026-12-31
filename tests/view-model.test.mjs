@@ -184,3 +184,53 @@ test('file selection preserves the draft on cancel and export leaves the project
   assert.equal(await vm.validateGraph(vm.project.graph),null);
   assert.equal(vm.dirty,false);
 });
+
+test('variants use the shared project and mark it as unsaved', async () => {
+  const calls=[];
+  const vm=await model((cmd,data)=>{calls.push(cmd);return data.graph?[{name:data.name,graph:data.graph}]:[]});
+  vm.dirty=false;
+  await vm.changeVariant('Parallel',vm.project.graph);
+  assert.equal(vm.project.variants[0].name,'Parallel');
+  assert.equal(vm.dirty,true);
+  await vm.changeVariant('Parallel');
+  assert.deepEqual(vm.project.variants,[]);
+  assert.deepEqual(calls,['saveVariant','removeVariant']);
+});
+
+test('test set scores expire when the graph changes, including while a request is pending', async ()=>{
+  const wait=deferred();
+  let called=0;
+  const vm=await model(()=>++called===1?{systems:[1]}:wait.promise);
+  await vm.evaluate(true);
+  assert.deepEqual(vm.evaluation.systems,[1]);
+  const pending=vm.evaluate(false);
+  vm.setGraph({nodes:[],edges:[]});
+  wait.resolve({systems:[2]});
+  assert.equal(await pending,null);
+  assert.equal(vm.evaluation,null);
+});
+
+test('restoring and clearing checkpoints preserves an unsaved project',async ()=>{
+  const vm=await model((cmd,data)=>cmd==='recover'?project():[]);
+  await vm.load('recover',{slot:'009'});
+  const opened=vm.project;
+  await vm.dropCheckpoint('009');
+  assert.equal(vm.project,opened);
+  assert.equal(vm.dirty,true);
+  assert.equal(vm.state.recovery,false);
+});
+
+test('built-in replies use the active graph without entering the external chat history',async()=>{
+  const vm=await model((cmd,data)=>{
+    assert.equal(cmd,'reply');assert.equal(data.ru,true);
+    assert.deepEqual(data.graph,vm.project.graph);
+    return {text:'Готово',result:{trace:[{id:2}]}};
+  });
+  vm.selectSystem('reply');
+  await vm.reply('Мой заказ',true);
+  assert.equal(vm.replies.length,1);
+  assert.deepEqual(vm.active,[2]);
+  assert.deepEqual(vm.chat,[]);
+  vm.setGraph({nodes:[],edges:[]});
+  assert.equal(vm.replies.length,0);
+});
