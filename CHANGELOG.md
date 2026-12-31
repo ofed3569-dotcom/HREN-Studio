@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0 · Public Alpha
+
+- Added user-selectable dense and residual multilayer experts with Tanh, ReLU and Leaky ReLU, custom layer widths and up to 32 hidden layers.
+- Added exact parameter counts, live RAM and GPU budget estimates, project and model size estimates, and hardware-informed architecture suggestions before allocation.
+- Replaced fixed-width GPU kernels and fixed buffers with checked dynamic DirectCompute buffers, layer dispatch tiling and adaptive physical batch sizes.
+- Added compact lossless f32le storage for larger weight and optimizer arrays. Legacy network version 1 remains readable and retains its original representation.
+- Added progress within an epoch and cancellation that preserves the last completed epoch. Auto mode can retry an unsuccessful GPU epoch on CPU.
+- Added configurable reply token limits in typed text graphs and bounded inference/evaluation work for larger experts.
+- Extended numerical equivalence, resource rejection, saved-model and end-to-end architecture tests. Existing classifier and HREN flow demos remain available.
+
 ## 0.2.0 · Public Alpha
 
 - Added independently trainable numeric regression, numeric classification and bounded learned text generators alongside the original text classifiers.
@@ -30,4 +40,4 @@
 - Added a per-user Windows installer with a local account identity, repair and removal.
 - Added ZIP and MSI verification, optional publisher signing and Windows renderer and installation tests in CI.
 
-Projects and exported classifiers use format version 1. Earlier research workspaces and adapter files have a separate format.
+Projects retain envelope format 1. Exported experts use network version 1 for legacy layouts or network version 2 for the new architecture specification. Earlier research workspaces and adapter files have a separate format.

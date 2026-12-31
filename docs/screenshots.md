@@ -1,4 +1,4 @@
-# HREN Studio 0.2.0
+# HREN Studio 0.3.0
 
 These are application content frames from the Windows preview build. Native window borders are outside the captured area. The numerical and help desk examples use synthetic data.
 
@@ -16,13 +16,13 @@ These are application content frames from the Windows preview build. Native wind
 
 ![Comparison of four and six rounds on the same test data](media/network-evaluation.png)
 
-![Two separately trained text generation experts connected in a chain](media/text-flow-builder.png)
+![Two separately trained text generation experts connected in a chain with a configurable reply limit](media/text-flow-builder.png)
 
 ![The generated action and the intermediate text](media/text-flow-result.png)
 
 ![Evaluation of the learned text flow](media/text-flow-evaluation.png)
 
-![Selectable model capacity and CPU/GPU training modes](media/signal-profile.png)
+![Custom multilayer model capacity, parameter and memory estimates, and CPU/GPU training modes](media/signal-profile.png)
 
 ![Creating a learned text expert with CSV pairs](media/reply-data.png)
 

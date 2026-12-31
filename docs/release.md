@@ -1,36 +1,38 @@
-
-# HREN Studio v0.2.0 · Public Alpha
+# HREN Studio v0.3.0 · Public Alpha
 
 Build, train and connect AI experts on your own hardware.
 
-This release introduces independently trained numerical and text specialists that exchange real named signals or generated text in one executable graph. A memory node supplies the previous round's values so that experts can refine a result over several bounded iterations.
+This release makes the model architecture a choice at expert creation. Configure a dense MLP or residual MLP, select Tanh, ReLU or Leaky ReLU, and choose the number and width of hidden layers. The resource estimate uses the selected dataset schema, model shape, available system memory and compatible GPU budget before allocating the model.
 
 ## What's new
 
-- Train text classifiers, numerical signal classifiers, numerical regressors and small next-word generators on separate UTF-8 CSV datasets.
-- Choose CPU, GPU or Auto and a hidden width of 32, 64, 128 or 256 units. Compatible Direct3D 11 hardware uses the same FP32 training path across GPU vendors.
-- Connect experts with different tasks using named values and text. Merge disjoint fields, route by a text rule and use explicit memory for recurrent feedback.
-- Compare graph variants on held-out examples with numerical MAE/RMSE, exact text matching or categorical scores.
-- Try the thermal-control network and the learned message-to-action chain. The previous help desk classifiers and dense mixture remain available.
+- Select 1–32 hidden layers, with 1–32,768 units per layer. Residual MLPs require two or more equal-width hidden layers. The model parameter count is computed from all consecutive layer dimensions.
+- Choose CPU, GPU or Auto. DirectCompute uses dynamically sized reusable buffers, bounded dispatch tiles and adaptive physical batches. Each logical optimizer update still includes its entire configured group of rows.
+- Review estimated RAM, model and project file size, GPU budget and estimated work before training. Use a preset, a custom layer list or the hardware-informed suggestion.
+- Save larger weights and optimizer arrays in a lossless packed FP32 representation. Continue training or export the same expert independently. Existing version 1 networks retain their original format.
+- Observe real processed rows within an epoch. Stop and checkpoint at the last complete epoch. Auto mode can retry an unsuccessful GPU epoch on CPU.
+- Compose experts through named values or text, use explicit recurrent memory, and set a per-expert reply token limit of 1–64 in text flows. The original classification, ensemble, mixture and HREN demos remain available.
 
-Both new demos were trained and executed on a Ryzen 5 2600 and a GTX 1050 Ti. The six-round numerical graph achieved MAE 0.02589 on 24 separately generated inputs. The learned text chain matched all nine held-out actions. These measurements describe the bundled synthetic experiments.
+On a Ryzen 5 2600 and GTX 1050 Ti, an 8,404,993-parameter numerical expert completed a real SGD epoch on two synthetic rows. The CPU and GPU weights agreed to a maximum absolute difference of 3.73 × 10⁻⁹. A separate application-service test trained 512-unit dense and 384-unit residual experts, connected their signals, exported weights and saved/reopened the project. The six-round numerical demo again returned normalized MAE 0.02589, and the learned text chain matched all nine held-out actions. These are small, controlled tests. See [measurements and reproduction](verification.md).
 
 ## Downloads
 
 Use Windows 11 x64 with the Microsoft Edge WebView2 Runtime.
 
-- `HREN-Studio-0.2.0-win64.msi` for a per-user installation with a local installation identity.
-- `HREN-Studio-0.2.0-win64.zip` for a portable installation. Extract all files.
-- `hren-studio-0.2.0-source.zip` for the corresponding source.
+- `HREN-Studio-0.3.0-win64.msi` for a per-user installation with a local installation identity.
+- `HREN-Studio-0.3.0-win64.zip` for a portable installation. Extract all files.
+- `hren-studio-0.3.0-source.zip` for the corresponding source.
 - `SHA256SUMS.txt` verifies these downloads.
 
 The installer and application are unsigned. The per-user certificate verifies access to the installation's local key. See [installation and recovery](installation.md).
 
 ## Alpha scope
 
-The built-in models are compact single-hidden-layer networks. Numerical fields use the range [-1, 1], and learned text generation works within its training vocabulary and token limit. Recurrent state is per request, and the graph enforces iteration, work and memory limits. Import accepts the Studio expert format. Arbitrary external model families and distributed training are future extensions. The external inference worker has its own hardware and model requirements.
+The built-in model family supports dense and residual MLPs with verified CPU and DirectCompute training. The parameter limit is 33,554,432 per expert, subject to resource admission. DirectCompute uses the portable 128 MiB per-resource bound and the available adapter budget. Larger model shapes or batch settings may require CPU or a reduced configuration. Hardware performance and driver compatibility outside the verified GTX 1050 Ti require additional measurements.
 
-Projects contain their current model weights and training rows. Keep independent copies when comparing training strategies. Version 0.2.0 can load version 0.1.0 project and expert files. Keep an original copy before saving projects using the new kinds or recurrent graphs.
+Graph inference is performed on CPU. Numerical fields use the range [-1, 1]. Text generation works within its learned vocabulary (up to 256 tokens) and configured output limit. Recurrent state is per request and execution and evaluation have finite work budgets. Import accepts the exported Studio expert format. General-purpose language modeling, arbitrary external architectures and distributed training are additional development areas.
+
+A project includes its model weights and training rows. Keep independent copies when comparing training strategies. Version 0.3.0 can load legacy version 1 networks and previous Studio projects. The old 0.2.0 project format was tested by loading a real saved project and verifying the unchanged legacy model encoding. New version 2 networks, packed parameter arrays and reply limits require a compatible Studio version.
 
 [Build instructions](build.md) · [Measured results](verification.md) · [Walkthrough](hren-flow.md) · [Contributing](../CONTRIBUTING.md)
 

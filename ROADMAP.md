@@ -1,11 +1,11 @@
 
 # Roadmap
 
-The current alpha supports independent trainable text and signal experts, typed graph composition, learned text response chains, bounded recurrent feedback, classifier ensembles and dense mixtures. See [measurements and remaining checks](docs/verification.md).
+The current alpha supports independent trainable text and signal experts with configurable dense and residual architectures, resource estimates and hardware-aware size suggestions. It includes typed graph composition, learned short-text chains, bounded recurrent feedback, classifier ensembles and dense mixtures. See [measurements and remaining checks](docs/verification.md).
 
 ## Release validation
 
-- Repeat hardware tests on additional NVIDIA, AMD and Intel adapters and drivers. Measure different model widths, dataset sizes and batch settings to refine Auto selection.
+- Repeat hardware tests on additional NVIDIA, AMD and Intel adapters and drivers. Measure combinations of family, activation, layer widths and depth, dataset size and batch settings to refine resource estimates and Auto selection.
 - Exercise the desktop under a standard account on a fresh Windows installation. Observe first-time users creating a numerical or text flow, including native dialogs and mouse gestures.
 - Verify a publisher-signed build when a trusted code-signing certificate is available.
 

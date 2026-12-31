@@ -46,11 +46,11 @@ Select **Text flow demo** on Home. The first expert trains on [message-to-intent
 
 ![The two learned text experts communicate through the graph](media/text-flow-result.png)
 
-This is a bounded small-vocabulary example of composing generative specialists. To create a new pair-trained text model, choose **Text generator** and supply a CSV with `text,response`. Train on representative pairs. An expert may emit an incorrect or short answer, including an empty answer. Inspect intermediate text in the trace and test the model on new prompts.
+This is a bounded small-vocabulary example of composing generative specialists. To create a new pair-trained text model, choose **Text generator** and supply a CSV with `text,response`. Train on representative pairs. In Builder, **Reply tokens** controls the maximum generated tokens for each reply expert in the graph (1–64). The setting defaults to 64 and can reduce the required execution work for shorter replies. An expert may emit an incorrect or short answer, including an empty answer. Inspect intermediate text in the trace and test the model on new prompts.
 
 ## Your own signal contracts
 
-Use **Add Expert** and choose the model type. The CSV headers define the names available for connections.
+Use **Add Expert** and choose the model type. The CSV headers define the names available for connections. Select Dense or Residual MLP, activation and hidden layer widths on the training profile screen. Check **Resource estimate** for the chosen CPU or GPU mode and apply a fitting size suggestion if useful. Each independent expert can use a different architecture. Changing an existing model's architecture requires creating another expert.
 
 ```csv
 in:load,in:ambient,out:heat
@@ -66,8 +66,8 @@ A memory node accepts one numeric expert's output. Each request starts with zero
 
 ## Compare systems fairly
 
-A flow can be evaluated against a CSV with matching numerical targets or text responses, or class labels for a categorical output. Numeric test columns use `in:…` and `out:…`. Text pairs use `text,response` and categorical text rows use `text,label`. Numeric inputs plus a class use `in:…` and `label`. The test accepts up to 256 rows in flows and applies a computational budget.
+A flow can be evaluated against a CSV with matching numerical targets or text responses, or class labels for a categorical output. Numeric test columns use `in:…` and `out:…`. Text pairs use `text,response` and categorical text rows use `text,label`. Numeric inputs plus a class use `in:…` and `label`. The test accepts up to 256 rows in flows. A single flow request is limited to 4 billion estimated parameter passes, including all rounds and configured reply-token caps. Evaluation also limits total estimated work to 4 billion parameter passes across rows and graph variants. Reduce the number of variants, rounds, test examples or reply tokens, or select a smaller trained expert if the estimate exceeds the budget.
 
-Report which models were trained, input/output contracts, iteration counts and the selected device. Evaluate on data reserved before fitting. Separate saved projects preserve independent weight snapshots. An execution graph variant preserves its topology and rounds while sharing the project's current weights.
+Report which models were trained, input/output contracts, iteration counts and the selected device. Evaluate on data reserved before fitting. Separate saved projects preserve independent weight snapshots. An execution graph variant preserves its topology, rounds and reply-token limit while sharing the project's current weights.
 
 [Training details](training.md) · [Graph execution](architecture.md) · [Verification](verification.md)

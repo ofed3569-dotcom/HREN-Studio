@@ -6,7 +6,7 @@ param(
     [Parameter(Mandatory)][string]$ApplicationDirectory,
     [string]$IdentityExecutable,
     [Parameter(Mandatory)][string]$Path,
-    [ValidatePattern('^\d{1,3}\.\d{1,3}\.\d{1,5}$')][string]$Version = '0.2.0',
+    [ValidatePattern('^\d{1,3}\.\d{1,3}\.\d{1,5}$')][string]$Version = '0.3.0',
     [ValidatePattern('^[0-9A-Fa-f]{40}$')][string]$SigningThumbprint
 )
 $ErrorActionPreference = 'Stop'

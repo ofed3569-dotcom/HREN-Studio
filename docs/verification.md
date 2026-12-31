@@ -1,6 +1,71 @@
 # Verification on Windows x64
 
-## Version 0.2.0
+## Version 0.3.0
+
+The release-profile checks on 31 December 2026 used Windows 11 build 26300, an AMD Ryzen 5 2600, 32 GB RAM, and an NVIDIA GTX 1050 Ti with 4 GiB VRAM (driver 572.42). Rust 1.100.1 targets x86_64-pc-windows-gnu. GPU training uses the physical DirectCompute adapter. Inference uses the CPU.
+
+### Reproduce the checks
+
+```powershell
+cargo test --locked --release
+cargo test --locked --release --lib --test workflow hardware_ -- --ignored --nocapture --test-threads=1
+```
+
+The second command requires compatible physical hardware and runs seven additional GPU tests. These cover the legacy classifier kernels and optimizers, numerical and text experts, all three hidden activations, both new MLP families, a large tiled dispatch with a full parameter update, and application-service workflows for heterogeneous experts, graph execution and mixture training. The hardware tests run sequentially.
+
+### CPU and GPU training
+
+One large numerical expert has input size 2, two dense tanh hidden layers of 4,096 and 2,048 units, output size 1 and **8,404,993 trainable parameters**. The test compares CPU and GPU gradients and then trains the same seeded model for one SGD epoch on two synthetic rows in a two-row batch. The CPU and GPU start with identical weights. Both updates change the weights. This is a feasibility and numerical equivalence check, with a tiny dataset and a single epoch.
+
+| Observation | CPU | GTX 1050 Ti |
+|---|---:|---:|
+| Epoch training time | 153.113 ms | 210.186 ms |
+| Separate GPU context and buffer setup | — | 193.373 ms |
+| Mean loss | 0.13588838 | 0.13588834 |
+
+The maximum absolute gradient difference in the tiled-dispatch check was 2.2817403 × 10⁻⁸. After the SGD epoch the largest absolute weight difference was 3.7252903 × 10⁻⁹. The adaptive planner allowed up to 63 rows for this model on the tested adapter, while this request used two rows. The actual reusable buffers for the request occupied 100,958,316 bytes including staging and the descriptor. DXGI reported 75,046,912 bytes of current local segment usage for the process after the update. These are sample measurements, not peaks. Buffer allocation and DXGI usage describe different memory scopes.
+
+A separate gradient test exercised dense and residual MLPs with 81,010 and 297,602 parameters, respectively, and each of Tanh, ReLU and Leaky ReLU. The largest observed absolute gradient difference was 4.33065 × 10⁻⁸. The CPU tests also compare multilayer gradients to finite differences and verify cancellation, resource admission and packed-parameter roundtrips.
+
+The Studio service test creates a two-hidden-layer dense model with 512 and 512 units (264,705 parameters), estimates its resources before allocating it, and trains it from a named numerical CSV for three epochs. It then independently trains a residual model with two 384-unit hidden layers and connects the first expert's output to the second expert. It verifies architecture persistence, lossless packed model export, unchanged first-expert weights when adding the second, and identical results on reopening. The times below are individual service requests including device setup.
+
+| Observation | CPU | GTX 1050 Ti |
+|---|---:|---:|
+| Dense expert training, 8 rows, 3 epochs | 18.97 ms | 209.51 ms |
+| Residual expert training, 5 rows, 3 epochs | 9.39 ms | 198.30 ms |
+| Sample intermediate signal z | 0.1482189447 | 0.1482189447 |
+| Sample final signal risk | -0.4675348103 | -0.4675348103 |
+
+The exact equal sample values verify this composed execution. They do not measure prediction quality. For quality, evaluate an appropriately trained system on independent examples.
+
+Previously released HREN demos were retested on both devices.
+
+| Observation | CPU | GTX 1050 Ti |
+|---|---:|---:|
+| Train four numeric experts, 192 epochs total | 120.64 ms | 802.59 ms |
+| Numerical MAE, 24 examples × 2 fields | 0.02589270 | 0.02589268 |
+| Numerical RMSE, same comparisons | 0.03048462 | 0.03048459 |
+| Train two text experts, 155 epochs total | 96.78 ms | 737.08 ms |
+| Exact text response matches on test set | 9/9 | 9/9 |
+| Original jointly trained classifier mixture | 22/24 | 22/24 |
+
+Small jobs are faster on CPU on this host. The hardware tests establish functional agreement with the tested GPU, including a model larger than eight million parameters. They do not establish peak throughput on newer hardware or the maximum model that each adapter can train. The architecture and parameter limits are documented in [training](training.md#limits). Performance depends on actual widths, depth, data, batch, available memory and driver.
+
+### Compatibility and automated checks
+
+The local Windows GNU rustfmt and strict Clippy checks passed. The standard Rust suite passed in debug and release (61 library, one desktop and 19 integration tests). The 30 Node tests cover the interface and architecture/resource estimate workflows. The GPU tests run separately from the standard suite.
+
+The in-process WebView2 preview passed 33 frames at each of nine viewport/zoom combinations (297 frames): 1366×768, 1920×1080 and 2560×1080 at 100%, 125% and 150%. It exercised both languages and themes, actual training and graph evaluation, selection of a 512 → 256 ReLU architecture and its live estimates, and undo/redo of the graph reply-token limit. The earlier overlap between live resource estimates was corrected by serializing requests and rejecting stale responses. The packaged binary is built without the preview feature. The viewport checks do not change native Windows DPI settings or exercise operating-system file dialogs.
+
+An actual project created and saved by Studio 0.2.0 was opened with the new core. The legacy model JSON representation, including weights and optimizer arrays, matched exactly after serialization. Saving and reopening a new copy preserved the graph probabilities. The original project file was not overwritten. The optional ignored test reproduces this check on a saved legacy project by setting `HREN_LEGACY_PROJECT` to the project path and running:
+
+```powershell
+cargo test --locked --release --test workflow reopen_legacy_release_project_without_changing_weights -- --ignored
+```
+
+Resource tests reject excessive architectures, insufficient available RAM, insufficient GPU budget and over-limit file writes before allocating or replacing a project. No physical exhaustion of system memory was attempted. Cancellation operates within an epoch and leaves the last completed epoch and its optimizer state available for checkpointing.
+
+## Historical checks for 0.2.0
 
 These tests use the release profile on 31 December 2026. The test machine has Windows 11 build 26300, an AMD Ryzen 5 2600, 32 GB RAM and an NVIDIA GTX 1050 Ti with 4 GiB VRAM, driver 572.42. Rust 1.100.1 targets x86_64-pc-windows-gnu. CPU training and inference are local. GPU training uses DirectCompute with the hardware adapter.
 
@@ -13,7 +78,7 @@ cargo test --locked --release --lib --test workflow hardware_ -- --ignored --noc
 
 The second command requires an actual compatible hardware adapter. It runs the four hardware-dependent tests that the standard suite skips. It verifies classifier gradients, sized numeric and reply experts, the original dense mixture, the new recurrent graph, the text chain and continuation on CPU after training on GPU.
 
-## CPU and GPU training
+### CPU and GPU training (0.2.0)
 
 Each elapsed training value below is from a single application-service request, including initialization and device setup. The numeric experts each have independent training tables. The six-round graph is evaluated by CPU inference on 24 separate inputs, with risk and margin normalized into [-1,1]. The text evaluation uses nine distinct test messages. See [how the examples were made](hren-flow.md).
 

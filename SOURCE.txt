@@ -1,8 +1,8 @@
-HREN Studio 0.2.0 Public Alpha for Windows x64
+HREN Studio 0.3.0 Public Alpha for Windows x64
 Copyright (c) 2026 me@olegfed.ru
 
-Download hren-studio-0.2.0-source.zip from the same release as
-HREN-Studio-0.2.0-win64.zip or HREN-Studio-0.2.0-win64.msi.
+Download hren-studio-0.3.0-source.zip from the same release as
+HREN-Studio-0.3.0-win64.zip or HREN-Studio-0.3.0-win64.msi.
 Check your downloads against SHA256SUMS.txt.
 The MSI uses scripts/build-msi.ps1 and installer/Identity.cs. Its per-user
 identity is local to Windows. It is not a trusted publisher certificate.

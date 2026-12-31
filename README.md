@@ -1,15 +1,15 @@
 
 # HREN Studio
 
-**Build, train and connect AI experts on your own hardware.** An open visual AI experimentation platform written in Rust.
+**Build, train and connect AI experts on your own hardware.** An open visual AI experimentation platform with a Rust core.
 
-[Русский](README.ru.md) · [32-second HREN demo](docs/media/hren-demo.mp4) · [Website](https://ofed3569-dotcom.github.io/HREN-Studio/) · [Windows installation](docs/installation.md) · [Training guide](docs/training.md) · [Test results](docs/verification.md)
+[Русский](README.ru.md) · [HREN walkthrough](docs/media/hren-demo.mp4) · [Website](https://ofed3569-dotcom.github.io/HREN-Studio/) · [Windows installation](docs/installation.md) · [Training guide](docs/training.md) · [Test results](docs/verification.md)
 
 ![An executed recurrent network with independently trained specialists and a memory node](docs/media/network-active.png)
 
-Train several small neural networks on separate datasets. Connect their text or named numerical outputs to other experts. Add a memory node to let the network refine a result over several rounds. The included demos run offline on a CPU or a compatible GPU.
+Train neural experts on separate datasets and choose each model's architecture and capacity for your hardware. Connect their text or named numerical outputs to other experts. Add a memory node to refine a result over several rounds. The included demos run offline on a CPU or a compatible GPU.
 
-**v0.2.0 · Public Alpha** · **[GPLv3](LICENSE) + [Commercial License](COMMERCIAL.md)**
+**v0.3.0 · Public Alpha** · **[GPLv3](LICENSE) + [Commercial License](COMMERCIAL.md)**
 
 ## First experiment
 
@@ -29,22 +29,26 @@ Train several small neural networks on separate datasets. Connect their text or 
 | Signal regression | Named numbers | Named numbers |
 | Text generator | Text | Learned short response |
 
-Create a project, choose **Add Expert**, select the type, import a UTF-8 CSV and train. Choose a hidden width of 32, 64, 128 or 256 units, a training profile and a CPU/GPU mode. Attach experts to the graph and connect output field names to matching input fields. An expert can keep learning independently when other experts are already trained.
+Create a project, choose **Add Expert**, select the type and use an example dataset or import a UTF-8 CSV. In the training profile, choose a dense or residual MLP, 1–32 hidden layers with 1–32,768 units each, and a tanh, ReLU or Leaky ReLU activation. Residual MLPs require at least two hidden layers of equal width. The model limit is 32 Mi parameters (33,554,432). RAM, file size and GPU resource limits may further constrain the selected architecture.
+
+The [training profile](docs/media/signal-profile.png) shows an estimate of parameters, model and training memory, file size, project size and GPU budget before learning. Select a capacity preset, enter your own layer widths or apply the suggested architecture if one is available. Choose Auto, CPU or GPU. Train an existing expert further using its current architecture and weights, or create another expert to compare architectures.
+
+Attach experts to the graph and connect output field names to matching inputs. Each expert can keep learning independently.
 
 - **Interacting networks.** Fan-in, hierarchical composition, named signal merging, text chains and recurrent feedback through explicit memory. Each request starts with zero memory and executes a bounded number of rounds.
 - **Ensembles and mixtures.** The original classifier templates remain available. Compare mean, voting, a keyword route and an optional jointly trained dense neural gate.
 - **Reproducible experiments.** Compare up to six graph variants on an independent test set. See accuracy and F1, numerical MAE/RMSE, or exact text matches for the selected task.
-- **Local workflow.** Export one expert or save a project with its model weights, optimizer state, graph and datasets. Recover a training checkpoint and continue on another supported device.
+- **Local workflow.** Export one expert or save a project with its model weights, optimizer state, graph and datasets. Larger parameter and optimizer arrays use lossless packed FP32 storage. Recover a training checkpoint and continue on another supported device.
 - **Training devices.** CPU reference implementation and a hardware-only Direct3D 11 compute path. Auto considers dataset and model size and the GPU's memory budget. [Requirements and device selection](docs/training.md#training-device).
 
 ## Quick start
 
-On Windows 11 x64, choose one distribution and check its SHA-256 digest in the release's `SHA256SUMS.txt`.
+On Windows 11 x64, [download v0.3.0](https://github.com/ofed3569-dotcom/HREN-Studio/releases/tag/v0.3.0) and check the package SHA-256 digest using `SHA256SUMS.txt`.
 
-- **Installer** — run `HREN-Studio-0.2.0-win64.msi` and open HREN Studio from Start. Setup creates a local certificate for your Windows profile. [How the installation identity works](docs/installation.md).
-- **Portable** — extract `HREN-Studio-0.2.0-win64.zip`. Run `HREN-Studio.exe` alongside `WebView2Loader.dll`.
+- **Installer** — run `HREN-Studio-0.3.0-win64.msi` and open HREN Studio from Start. Setup creates a local certificate for your Windows profile. [How the installation identity works](docs/installation.md).
+- **Portable** — extract `HREN-Studio-0.3.0-win64.zip`. Run `HREN-Studio.exe` alongside `WebView2Loader.dll`.
 
-The installer and application are unsigned. The matching source archive is `hren-studio-0.2.0-source.zip`.
+The installer and application are unsigned. The matching source archive is `hren-studio-0.3.0-source.zip`.
 
 To build from source, install stable Rust, Clippy, rustfmt and the tools for your Windows target. In PowerShell 7 run the following command at the repository root.
 
@@ -56,25 +60,27 @@ To build from source, install stable Rust, Clippy, rustfmt and the tools for you
 
 ### Hardware
 
-Windows 11 x64 and Microsoft Edge WebView2 Runtime. GPU training uses DirectCompute Shader Model 5.0 on a hardware adapter with Direct3D feature level 11.0 or above. NVIDIA, AMD and Intel adapters can be selected by the same hardware path when their drivers support these capabilities. The CPU path works without a dedicated GPU. Python, PyTorch, CUDA and model downloads are unnecessary for the included trainable experts. Hardware execution has been verified on one GTX 1050 Ti. See [measurements and remaining checks](docs/verification.md).
+Windows 11 x64 and Microsoft Edge WebView2 Runtime. GPU training uses DirectCompute Shader Model 5.0 on a hardware adapter with Direct3D feature level 11.0 or above. NVIDIA, AMD and Intel adapters can be selected by the same hardware path when their drivers support these capabilities. The CPU path works without a dedicated GPU. Python, PyTorch, CUDA and model downloads are unnecessary for the included trainable experts. Hardware execution in v0.3.0 was verified on a GTX 1050 Ti, including an independently trainable expert with more than eight million parameters. See the [version-specific measurements and remaining checks](docs/verification.md).
 
-## Measured locally
+## Measured locally (v0.3.0)
 
-Four independently trained numerical experts composed into a six-round graph achieved MAE **0.02589** and RMSE **0.03048** across two normalized output fields on 24 separately generated inputs. Both CPU and GPU training yielded nearly the same results. Two learned text experts chained together returned the expected action on all nine held-out sample messages. The original classification demo remains available, along with its recorded baseline and mixture results.
+On a GTX 1050 Ti, an **8,404,993-parameter** dense expert completed a real SGD epoch on two synthetic examples. The equivalent Ryzen 5 2600 CPU result agreed with GPU training to a maximum absolute weight difference of 3.73 × 10⁻⁹. The CPU epoch took 153.11 ms and the GPU epoch took 210.19 ms after 193.37 ms of separate device setup.
 
-These are small, deterministic synthetic experiments. They demonstrate composition and execution. Quality on a new problem must be evaluated using suitable data.
+The original six-round numerical demo was retested on both devices and achieved MAE 0.02589 across two normalized output fields on 24 separate examples. The learned text chain matched 9/9 test responses. These are reproducible, small synthetic fixtures. The large-architecture test establishes a feasible update and numerical agreement, not generalization or a performance ranking across modern GPUs.
+
+[Measurements, actual memory and reproduction](docs/verification.md)
 
 ## Architecture and limits
 
-HREN stands for *Hierarchical Recurrent Expert Network*. An expert is a small separately trainable neural network with a defined input and output contract. The flow executor moves actual values and text between experts, updates memory simultaneously between rounds and records a trace. The legacy ensemble executor retains its original probability semantics.
+HREN stands for *Hierarchical Recurrent Expert Network*. An expert is a separately trainable neural network with a defined input and output contract. The flow executor moves actual values and text between experts, updates memory simultaneously between rounds and records a trace. The legacy ensemble executor retains its original probability semantics.
 
-The core uses a configurable single hidden layer and FP32. Numerical inputs and outputs use the range [-1, 1]. Text generation is greedy next-word prediction with a vocabulary of up to 256 tokens and at most 64 generated tokens. These compact experts support controlled, supervised tasks. General-purpose language modeling, arbitrary external model training and hidden-state weight merging remain outside the built-in model family.
+The core uses dense and residual MLPs with configurable hidden layers and FP32 calculations. Numerical inputs and outputs use the range [-1, 1]. Text generation is greedy next-word prediction with a vocabulary of up to 256 tokens. In Builder, graphs containing reply experts have a configurable reply limit of 1–64 generated tokens per expert, with 64 as the default. These experts support controlled, supervised tasks. General-purpose language modeling and training arbitrary external architectures require additional model implementations.
 
 The app uses MVVM, has English and Russian interfaces and light and dark themes. Rust owns project state, training and graph evaluation. The view model owns desktop commands and rendering state. [Architecture](docs/architecture.md) · [Resource limits](docs/training.md#limits) · [Adding a module](docs/modules.md) · [CI](.github/workflows/ci.yml)
 
 ## Participate
 
-Read the [roadmap](ROADMAP.md), [contribution guidance](CONTRIBUTING.md) and [security notes](SECURITY.md). Use synthetic or public data in issues. Report the task, selected device, model width, steps and expected result.
+Read the [roadmap](ROADMAP.md), [contribution guidance](CONTRIBUTING.md) and [security notes](SECURITY.md). Use synthetic or public data in issues. Report the task, selected device, architecture and layer widths, steps and expected result.
 
 ## License and contact
 

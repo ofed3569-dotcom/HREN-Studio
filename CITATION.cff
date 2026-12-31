@@ -6,7 +6,7 @@ authors:
   - name: "HREN Studio"
     email: "me@olegfed.ru"
 license: GPL-3.0-only
-version: 0.2.0
+version: 0.3.0
 abstract: "A Rust desktop application for training independent neural experts and composing typed text and numerical flows with bounded recurrent memory."
 keywords:
   - neural networks
