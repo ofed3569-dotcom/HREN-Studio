@@ -902,7 +902,14 @@ fn reopen_legacy_release_project_without_changing_weights() -> Result<()> {
         .iter()
         .zip(old["experts"].as_array().unwrap())
     {
-        assert_eq!(serde_json::to_value(&expert.model)?, saved["model"]);
+        // Compare the on-disk JSON encoding. to_value widens f32 to f64
+        // and would compare a binary float expansion with a short decimal.
+        let actual: Value = serde_json::from_slice(&serde_json::to_vec(&expert.model)?)?;
+        assert!(
+            actual == saved["model"],
+            "legacy expert {} changed",
+            expert.id
+        );
     }
     let result = project.graph.run_with(
         &project.experts,

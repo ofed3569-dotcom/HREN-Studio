@@ -1233,6 +1233,51 @@ mod tests {
         let oversized = vec![input.as_slice(); rows + 1];
         assert!(gpu.forward(&model, &oversized).is_err());
         compare_gradients(&model, &gpu, &[input.as_slice()], 8e-5, 1e-4)?;
+        drop(gpu);
+
+        // Train the full model, including parameter updates, after the direct
+        // gradient check. The CPU and GPU epochs are measured sequentially.
+        let config = Config {
+            epochs: 1,
+            rate: 0.01,
+            batch: 2,
+            optimizer: "sgd".into(),
+            accumulation: 1,
+            checkpoint: 0,
+        };
+        let mut cpu_model = model.clone();
+        let mut gpu_model = model.clone();
+        let started = std::time::Instant::now();
+        let cpu_loss = cpu_model.train_epoch(&data, &config)?;
+        let cpu_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let setup = std::time::Instant::now();
+        let trainer = Trainer::select_for_model(&json!("gpu"), &model, data.len(), config.batch)?;
+        let setup_ms = setup.elapsed().as_secs_f64() * 1000.0;
+        let gpu = trainer.gpu.as_ref().unwrap();
+        let max_rows = gpu.max_rows(&model)?;
+        let started = std::time::Instant::now();
+        let gpu_loss = gpu_model.train_epoch_with(&data, &config, &trainer)?;
+        let gpu_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let difference = cpu_model
+            .weights
+            .iter()
+            .zip(&gpu_model.weights)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max);
+        println!(
+            "{} parameters, {} rows, batch {}: CPU epoch {cpu_ms:.3} ms loss {cpu_loss:.8}; GPU setup {setup_ms:.3} ms, epoch {gpu_ms:.3} ms loss {gpu_loss:.8}; max weight delta {difference:e}; planned max rows {rows}/{max_rows}, bufferBytes {}, DXGI usage {:?}",
+            model.params(),
+            data.len(),
+            config.batch,
+            gpu.bytes(),
+            gpu.usage()
+        );
+        assert!((cpu_loss - gpu_loss).abs() < 2e-4);
+        assert!(difference < 1e-4);
+        assert_ne!(cpu_model.weights, model.weights);
+        assert_ne!(gpu_model.weights, model.weights);
+        assert_eq!(cpu_model.epochs, gpu_model.epochs);
+        assert_eq!(cpu_model.rng_state, gpu_model.rng_state);
         Ok(())
     }
 }
