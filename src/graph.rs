@@ -1,17 +1,21 @@
 // Copyright (c) 2026 me@olegfed.ru
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-HREN-Commercial
 
-//! Ordered execution of a bounded, typed directed acyclic graph.
+//! Legacy probability graphs and bounded typed flows.
 use crate::project::{Expert, Mixture};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+mod flow;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Graph {
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rounds: Option<u8>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -49,6 +53,14 @@ pub struct Step {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub weight: Option<f32>,
     pub port: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub values: Option<BTreeMap<String, f32>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_truncated: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<u8>,
 }
 #[derive(Serialize, Debug)]
 pub struct Prediction {
@@ -58,6 +70,12 @@ pub struct Prediction {
     pub total: usize,
     pub active: usize,
     pub elapsed_ms: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub values: Option<BTreeMap<String, f32>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rounds: Option<u8>,
 }
 
 fn combine(rows: &[&[f32]], vote: bool) -> Vec<f32> {
@@ -91,6 +109,10 @@ impl Graph {
             self.nodes.len() <= 96 && self.edges.len() <= 256,
             "graph_limit"
         );
+        ensure!(
+            self.rounds.is_none_or(|n| (1..=16).contains(&n)),
+            "flow_rounds"
+        );
         let mut ids = BTreeSet::new();
         let mut used = BTreeSet::new();
         for n in &self.nodes {
@@ -101,7 +123,7 @@ impl Graph {
             ensure!(
                 matches!(
                     n.kind.as_str(),
-                    "input" | "expert" | "router" | "aggregate" | "output"
+                    "input" | "expert" | "router" | "aggregate" | "output" | "memory"
                 ),
                 "node"
             );
@@ -117,9 +139,8 @@ impl Graph {
                 n.keyword
                     .as_ref()
                     .is_none_or(|s| n.kind == "router" && s.len() <= 512)
-                    && n.mode.as_deref().is_none_or(
-                        |s| n.kind == "aggregate" && matches!(s, "vote" | "mean" | "mixture")
-                    ),
+                    && n.mode.as_deref().is_none_or(|s| n.kind == "aggregate"
+                        && matches!(s, "vote" | "mean" | "mixture" | "merge")),
                 "node"
             );
         }
@@ -213,6 +234,7 @@ impl Graph {
 
     /// A dense gate is only defined on a single flat parallel ensemble.
     pub fn parallel_members(&self, experts: &[Expert]) -> Result<Vec<u32>> {
+        ensure!(!self.is_flow(experts), "flow_mixture");
         self.order(experts)?;
         let mut ids: Vec<_> = self.nodes.iter().filter_map(|n| n.expert).collect();
         ids.sort_unstable();
@@ -248,8 +270,28 @@ impl Graph {
             .any(|n| n.mode.as_deref() == Some("mixture"))
     }
 
+    pub fn is_flow(&self, experts: &[Expert]) -> bool {
+        self.rounds.is_some()
+            || self.nodes.iter().any(|n| {
+                n.kind == "memory"
+                    || n.mode.as_deref() == Some("merge")
+                    || n.expert.is_some_and(|id| {
+                        experts
+                            .iter()
+                            .any(|e| e.id == id && (e.model.is_signal() || e.model.is_reply()))
+                    })
+            })
+    }
+
+    /// Conservative upper bound on model work for a typed flow request.
+    pub fn flow_work_estimate(&self, experts: &[Expert]) -> Result<u64> {
+        flow::work_estimate(self, experts)
+    }
+
     pub fn validate_with(&self, experts: &[Expert], mixture: Option<&Mixture>) -> Result<()> {
-        if self.uses_gate() {
+        if self.is_flow(experts) {
+            flow::validate(self, experts)?;
+        } else if self.uses_gate() {
             let ids = self.parallel_members(experts)?;
             ensure!(mixture.is_some_and(|m| m.experts == ids), "mixture_missing");
         } else {
@@ -272,6 +314,9 @@ impl Graph {
         text: &str,
         mixture: Option<&Mixture>,
     ) -> Result<Prediction> {
+        if self.is_flow(experts) {
+            return flow::run(self, experts, text);
+        }
         let start = std::time::Instant::now();
         ensure!(!text.trim().is_empty() && text.len() <= 16384, "input");
         let order = self.order(experts)?;
@@ -318,6 +363,10 @@ impl Graph {
                 raw: vec![],
                 weight: n.expert.and_then(|id| coefficients.get(&id).copied()),
                 port: None,
+                values: None,
+                text: None,
+                text_truncated: None,
+                round: None,
             };
             match n.kind.as_str() {
                 "router" => {
@@ -380,6 +429,9 @@ impl Graph {
             total,
             active,
             elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+            values: None,
+            text: None,
+            rounds: None,
         })
     }
 

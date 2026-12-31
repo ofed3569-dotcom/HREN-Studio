@@ -1,0 +1,10 @@
+text,response
+urgent package,check tracking
+shipment tracking,check tracking
+missing shipment,check tracking
+payment invoice,review invoice
+send receipt,review invoice
+billing receipt,review invoice
+need return,request return
+exchange item,request return
+refund product,request return

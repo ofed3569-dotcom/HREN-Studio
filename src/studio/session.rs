@@ -5,13 +5,15 @@ use super::{
     Files, evaluation,
     experts::{self, Mutation},
     recovery,
-    request::{SessionCommand, graph, number, safe_pick, string},
+    request::{ExpertCommand, SessionCommand, graph, number, safe_pick, string},
     training::Training,
 };
 use crate::{
     graph::Graph,
-    network::{Sample, parse_csv},
-    project::{Project, Variant, check_memory, name_ok, read_json, read_limited, write_json},
+    network::{Sample, parse_csv, parse_training_csv},
+    project::{
+        Project, Variant, check_memory, demo_plan, name_ok, read_json, read_limited, write_json,
+    },
     system,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -24,12 +26,24 @@ struct Recent {
     paths: Vec<PathBuf>,
 }
 
+struct SelectedData {
+    kind: String,
+    rows: Vec<Sample>,
+}
+
+impl SelectedData {
+    fn compatible(&self, kind: &str) -> bool {
+        let text = |value: &str| matches!(value, "word" | "char" | "hybrid");
+        self.kind == kind || (text(&self.kind) && text(kind))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Session {
     home: PathBuf,
     project: Option<Project>,
     file: Option<PathBuf>,
-    csv: Option<Vec<Sample>>,
+    csv: Option<SelectedData>,
     recent: Recent,
     checkpoint: Option<PathBuf>,
     replies: Option<crate::replies::ReplyModel>,
@@ -83,19 +97,18 @@ impl Session {
                 let p = if cmd == SessionCommand::New {
                     Project::new(string(&v["name"])?)?
                 } else {
-                    let started = std::time::Instant::now();
-                    let trainer = crate::network::Trainer::select(&v["device"], 60)?;
-                    let mut demo = Project::demo_with(&trainer)?;
-                    trained = trainer.summary();
-                    trained["elapsed"] = json!(started.elapsed().as_secs_f64());
-                    if v["ru"] == true {
-                        demo.name = "Поддержка".into();
-                        for (e, name) in
-                            demo.experts.iter_mut().zip(["Слова", "Написание", "Фразы"])
-                        {
-                            e.name = name.into();
-                        }
-                    }
+                    training.reset();
+                    let scenario = if v["scenario"].is_null() {
+                        "helpdesk"
+                    } else {
+                        string(&v["scenario"])?
+                    };
+                    let mut demo = demo_plan(scenario, v["ru"] == true)?;
+                    check_memory(
+                        system::available(),
+                        96 * 1024 * 1024 + demo.working_bytes() * 3,
+                    )?;
+                    trained = training.demo(&mut demo, &v["device"])?;
                     demo
                 };
                 self.project = Some(p);
@@ -207,6 +220,27 @@ impl Session {
             }
             SessionCommand::Evaluate => {
                 let p = self.project.as_ref().context("project")?;
+                let graph = graph(&v["graph"])?;
+                check_memory(
+                    system::available(),
+                    96 * 1024 * 1024 + p.working_bytes().saturating_mul(2),
+                )?;
+                if graph.is_flow(&p.experts) {
+                    let (task, data) = if v["demo"] == true {
+                        if let Some((kind, source)) = p.evaluation_example() {
+                            (kind, parse_training_csv(source, kind)?)
+                        } else {
+                            ("class", parse_csv(evaluation::EXAMPLES)?)
+                        }
+                    } else {
+                        let Some(file) = safe_pick(files, "csv", false)? else {
+                            return Ok(Value::Null);
+                        };
+                        let bytes = read_limited(&file, 4 * 1024 * 1024)?;
+                        evaluation::read_flow(std::str::from_utf8(&bytes).context("csv")?)?
+                    };
+                    return evaluation::compare_flow(p, &graph, task, &data);
+                }
                 let data = if v["demo"] == true {
                     parse_csv(evaluation::EXAMPLES)?
                 } else {
@@ -216,12 +250,16 @@ impl Session {
                     let bytes = read_limited(&file, 4 * 1024 * 1024)?;
                     parse_csv(std::str::from_utf8(&bytes).context("csv")?).context("csv")?
                 };
-                return evaluation::compare(p, &graph(&v["graph"])?, &data);
+                return evaluation::compare(p, &graph, &data);
             }
             SessionCommand::TrainMixture => {
                 training.reset();
-                check_memory(system::available(), 96 * 1024 * 1024)?;
-                let mut p = self.project.as_ref().context("project")?.clone();
+                let existing = self.project.as_ref().context("project")?;
+                check_memory(
+                    system::available(),
+                    96 * 1024 * 1024 + existing.working_bytes().saturating_mul(3),
+                )?;
+                let mut p = existing.clone();
                 p.graph = graph(&v["graph"])?;
                 p.validate()?;
                 trained = training.joint(&mut p, &v["device"])?;
@@ -234,9 +272,18 @@ impl Session {
                     return Ok(Value::Null);
                 };
                 let bytes = read_limited(&path, 36 * 1024 * 1024)?;
-                let rows = parse_csv(std::str::from_utf8(&bytes).context("csv")?).context("csv")?;
+                let kind = if v["kind"].is_null() {
+                    "hybrid"
+                } else {
+                    string(&v["kind"])?
+                };
+                let rows = parse_training_csv(std::str::from_utf8(&bytes).context("csv")?, kind)
+                    .context("csv")?;
                 let meta = json!({"name":path.file_name().unwrap_or_default().to_string_lossy(),"rows":rows.len()});
-                self.csv = Some(rows);
+                self.csv = Some(SelectedData {
+                    kind: kind.into(),
+                    rows,
+                });
                 return Ok(meta);
             }
             SessionCommand::Save => {
@@ -264,6 +311,10 @@ impl Session {
             }
             SessionCommand::Validate | SessionCommand::Predict => {
                 let p = self.project.as_ref().context("project")?;
+                check_memory(
+                    system::available(),
+                    p.working_bytes().saturating_mul(2) + 32 * 1024 * 1024,
+                )?;
                 let g = if let Some(id) = v["single"].as_u64() {
                     Graph::parallel(&[u32::try_from(id)?])
                 } else {
@@ -276,7 +327,14 @@ impl Session {
                 let text = string(&v["text"])?;
                 let result = g.run_with(&p.experts, text, p.mixture.as_ref())?;
                 let baseline = if v["compare"].is_number() {
-                    Some(Graph::parallel(&[number(&v["compare"])?]).run(&p.experts, text)?)
+                    ensure!(!g.is_flow(&p.experts), "flow_eval");
+                    let baseline =
+                        Graph::parallel(&[number(&v["compare"])?]).run(&p.experts, text)?;
+                    ensure!(
+                        result.labels == baseline.labels && !baseline.probabilities.is_empty(),
+                        "incompatible"
+                    );
+                    Some(baseline)
                 } else {
                     None
                 };
@@ -288,10 +346,33 @@ impl Session {
             }
             SessionCommand::Expert(command) => {
                 training.reset();
-                check_memory(system::available(), 96 * 1024 * 1024)?;
-                let mut p = self.project.as_ref().context("project")?.clone();
+                let existing = self.project.as_ref().context("project")?;
+                check_memory(
+                    system::available(),
+                    96 * 1024 * 1024 + existing.working_bytes().saturating_mul(3),
+                )?;
+                if matches!(command, ExpertCommand::Add | ExpertCommand::Train)
+                    && v["source"] == "csv"
+                {
+                    let kind = if command == ExpertCommand::Add {
+                        string(&v["kind"])?
+                    } else {
+                        &existing.by_id(number(&v["id"])?)?.model.kind
+                    };
+                    ensure!(
+                        self.csv.as_ref().is_some_and(|data| data.compatible(kind)),
+                        "csv"
+                    );
+                }
+                let mut p = existing.clone();
                 p.graph = graph(&v["graph"])?;
-                let mutation = experts::apply(&mut p, command, v, self.csv.as_deref(), files)?;
+                let mutation = experts::apply(
+                    &mut p,
+                    command,
+                    v,
+                    self.csv.as_ref().map(|d| d.rows.as_slice()),
+                    files,
+                )?;
                 if matches!(mutation, Mutation::Cancelled) {
                     return Ok(Value::Null);
                 }
@@ -339,7 +420,10 @@ mod tests {
     fn new_project_clears_previous_file_and_dataset() {
         let mut session = Session {
             file: Some(PathBuf::from("previous.hren")),
-            csv: Some(vec![]),
+            csv: Some(SelectedData {
+                kind: "hybrid".into(),
+                rows: vec![],
+            }),
             ..Default::default()
         };
         let response = session

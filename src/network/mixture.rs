@@ -32,6 +32,10 @@ fn validate_experts(experts: &[&Network]) -> Result<()> {
     for expert in experts {
         expert.validate()?;
         ensure!(
+            super::data::is_text_kind(&expert.kind),
+            "Mixtures require text classifiers"
+        );
+        ensure!(
             expert.labels == experts[0].labels,
             "Mixture experts must share the same ordered class labels"
         );
@@ -43,6 +47,7 @@ fn validate_experts(experts: &[&Network]) -> Result<()> {
 struct Shape {
     slot: usize,
     classes: usize,
+    width: usize,
 }
 
 impl Shape {
@@ -54,6 +59,7 @@ impl Shape {
         Ok(Self {
             slot,
             classes: model.labels.len(),
+            width: model.width(),
         })
     }
 
@@ -63,12 +69,12 @@ impl Shape {
         } else {
             BINS
         };
-        Layout::new(input, self.classes)
+        Layout::sized(input, self.classes, self.width)
     }
 
     // Approximate scalar work of a forward pass and backpropagation.
     fn sample_work(self, input_len: usize) -> u64 {
-        HIDDEN as u64 * (2 * input_len as u64 + 3 * self.classes as u64 + 4)
+        self.width as u64 * (2 * input_len as u64 + 3 * self.classes as u64 + 4)
     }
 }
 
@@ -384,7 +390,10 @@ pub fn predict(gate: &Network, experts: &[&Network], text: &str) -> Result<(Vec<
     validate_experts(experts)?;
     gate.validate()?;
     ensure!(
-        gate.kind == "hybrid" && gate.labels == gate_labels(experts.len()) && gate.epochs > 0,
+        gate.kind == "hybrid"
+            && gate.width() == HIDDEN
+            && gate.labels == gate_labels(experts.len())
+            && gate.epochs > 0,
         "Invalid mixture gate"
     );
     ensure!(
@@ -412,6 +421,28 @@ pub fn predict(gate: &Network, experts: &[&Network], text: &str) -> Result<(Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixture_accepts_sized_text_experts_and_rejects_signal_kinds() -> Result<()> {
+        let samples = dataset();
+        let mut experts = vec![
+            Network::new_sized("word", &samples, 3, 64)?,
+            Network::new_sized("hybrid", &samples, 4, 128)?,
+        ];
+        let gate = train(&mut experts, &samples, 2, || false, |_, _| {})?;
+        assert_eq!(gate.width(), HIDDEN);
+        let refs: Vec<_> = experts.iter().collect();
+        let (p, g) = predict(&gate, &refs, "apple fruit")?;
+        assert_eq!(p.len(), 2);
+        assert_eq!(g.len(), 2);
+        let signal_rows = super::super::parse_training_csv(
+            "in:x,label\n-1,food\n1,transport",
+            "signal-classifier",
+        )?;
+        experts[1] = Network::new("signal-classifier", &signal_rows, 5)?;
+        assert!(train(&mut experts, &samples, 1, || false, |_, _| {}).is_err());
+        Ok(())
+    }
     use crate::network::softmax;
     use std::cell::{Cell, RefCell};
 
@@ -421,7 +452,7 @@ mod tests {
         let mut probabilities = [0.0; MAX_LABELS];
         let (max_score, log_sum) = softmax(scores, &mut probabilities[..scores.len()]);
         Forward {
-            hidden: [0.0; HIDDEN],
+            hidden: [0.0; super::super::MAX_WIDTH],
             scores: logits,
             probabilities,
             max_score,

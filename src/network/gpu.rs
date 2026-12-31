@@ -4,7 +4,9 @@
 //! Hardware-only DirectCompute 5.0. One device and a bounded pair of reusable
 //! buffers live on the training thread for one job, never in the saved project.
 
-use super::{BINS, Forward, HIDDEN, Layout, MAX_LABELS, Network, input_size, softmax};
+use super::{BINS, Forward, MAX_LABELS, MAX_PARAMS, MAX_WIDTH, Network, valid_width};
+#[cfg(test)]
+use super::{Layout, input_size};
 use anyhow::{Context, Result, ensure};
 use std::sync::OnceLock;
 use windows::{
@@ -21,9 +23,8 @@ use windows::{
 
 pub(super) const ROWS: usize = 256;
 const MAX_INPUTS: usize = BINS * 2;
-const HEADER: usize = 4;
-const PARAMS: usize = MAX_INPUTS * HIDDEN + HIDDEN + MAX_LABELS * (HIDDEN + 1);
-const WORDS: usize = HEADER + 2 * PARAMS + ROWS * (MAX_INPUTS + HIDDEN * 2 + MAX_LABELS);
+const HEADER: usize = 5;
+const WORDS: usize = HEADER + 2 * MAX_PARAMS + ROWS * (MAX_INPUTS + MAX_WIDTH * 2 + MAX_LABELS);
 const BYTES: u32 = (WORDS * size_of::<f32>()) as u32;
 
 struct Shape {
@@ -104,12 +105,12 @@ fn bytecode() -> Result<&'static [Vec<u8>; 3]> {
     Ok(CACHE.get_or_init(|| compiled))
 }
 
-fn adapters() -> Result<Vec<(usize, String, IDXGIAdapter1)>> {
+fn adapters() -> Result<Vec<(u64, String, IDXGIAdapter1)>> {
     // SAFETY: DXGI returns owned COM references and fixed-size adapter descriptions.
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
         let mut list = Vec::new();
-        for index in 0..16 {
+        for index in 0..u32::MAX {
             let Ok(a) = factory.EnumAdapters1(index) else {
                 break;
             };
@@ -124,11 +125,16 @@ fn adapters() -> Result<Vec<(usize, String, IDXGIAdapter1)>> {
                 .iter()
                 .position(|&x| x == 0)
                 .unwrap_or(d.Description.len());
-            list.push((
-                d.DedicatedVideoMemory,
-                String::from_utf16_lossy(&d.Description[..end]),
-                a,
-            ));
+            let headroom = a
+                .cast::<IDXGIAdapter3>()
+                .ok()
+                .as_ref()
+                .and_then(memory)
+                .filter(|info| info.Budget > 0)
+                .map_or(d.DedicatedVideoMemory as u64, |info| {
+                    info.Budget.saturating_sub(info.CurrentUsage)
+                });
+            list.push((headroom, String::from_utf16_lossy(&d.Description[..end]), a));
         }
         list.sort_by_key(|item| std::cmp::Reverse(item.0));
         Ok(list)
@@ -322,20 +328,24 @@ impl Gpu {
 
     pub(super) fn forward(&self, model: &Network, rows: &[&[(usize, f32)]]) -> Result<Pass> {
         let n = rows.len();
-        let inputs = input_size(&model.kind)?;
+        let inputs = model.input_count()?;
         let classes = model.labels.len();
-        let params = Layout::new(inputs, classes).params;
+        let width = model.width();
+        let params = model.layout()?.params;
         ensure!(
             (1..=ROWS).contains(&n)
-                && (2..=MAX_LABELS).contains(&classes)
+                && (1..=MAX_LABELS).contains(&classes)
+                && (1..=MAX_INPUTS).contains(&inputs)
+                && valid_width(width)
+                && params <= MAX_PARAMS
                 && params == model.weights.len(),
             "gpu_failed"
         );
         let x = HEADER + params;
         let hidden = x + inputs * n;
-        let logits = hidden + n * HIDDEN;
+        let logits = hidden + n * width;
         let dh = logits + n * classes;
-        let gradient = dh + n * HIDDEN;
+        let gradient = dh + n * width;
         let shape = Shape {
             classes,
             params,
@@ -344,7 +354,14 @@ impl Gpu {
             gradient,
         };
         let mut data = vec![0.0; gradient + params];
-        data[..HEADER].copy_from_slice(&[n as f32, inputs as f32, classes as f32, params as f32]);
+        ensure!(data.len() <= WORDS, "gpu_failed");
+        data[..HEADER].copy_from_slice(&[
+            n as f32,
+            inputs as f32,
+            classes as f32,
+            params as f32,
+            width as f32,
+        ]);
         data[HEADER..x].copy_from_slice(&model.weights);
         for (i, &sample) in rows.iter().enumerate() {
             for &(j, v) in sample {
@@ -355,20 +372,13 @@ impl Gpu {
         self.compute(&mut data, shape.hidden, shape.hidden..dh, &[(0, n as u32)])?;
         let mut output = Vec::with_capacity(n);
         for i in 0..n {
-            let start = shape.hidden + i * HIDDEN;
-            let hidden = data[start..start + HIDDEN].try_into()?;
+            let start = shape.hidden + i * width;
+            let mut hidden = [0.0; MAX_WIDTH];
+            hidden[..width].copy_from_slice(&data[start..start + width]);
             let start = shape.logits + i * classes;
             let mut scores = [0.0; MAX_LABELS];
             scores[..classes].copy_from_slice(&data[start..start + classes]);
-            let mut probabilities = [0.0; MAX_LABELS];
-            let (max_score, log_sum) = softmax(&scores[..classes], &mut probabilities[..classes]);
-            output.push(Forward {
-                hidden,
-                scores,
-                probabilities,
-                max_score,
-                log_sum,
-            });
+            output.push(model.complete_forward(hidden, scores));
         }
         Ok(Pass {
             data,
@@ -425,6 +435,71 @@ mod tests {
         assert!(check_budget(64 << 20, 63 << 20).is_err());
         assert!(check_budget(64 << 20, 0).is_ok());
         assert!(check_budget(1, 2).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires a physical Direct3D 11 GPU"]
+    fn hardware_sized_signal_and_reply_agree_with_cpu() -> Result<()> {
+        use super::super::{Config, Sample, Trainer, parse_training_csv};
+        use serde_json::json;
+        let regression = (0..259)
+            .map(|i| {
+                let x = (i % 5) as f32 * 0.4 - 0.8;
+                let y = (i % 7) as f32 * 0.25 - 0.75;
+                Sample {
+                    text: json!({"x":x,"y":y}).to_string(),
+                    label: json!({"a":x*0.5,"b":y*0.5}).to_string(),
+                }
+            })
+            .collect::<Vec<_>>();
+        let classifier = parse_training_csv(
+            "in:x,label\n-1,low\n-0.5,low\n0.3,high\n1,high\n",
+            "signal-classifier",
+        )?;
+        // Cross the old 64-output and 32-hidden dimensions.
+        let replies = (0..2)
+            .map(|part| Sample {
+                text: format!("example {part}"),
+                label: (0..40)
+                    .map(|i| format!("token{}", part * 40 + i))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            })
+            .collect::<Vec<_>>();
+        for (kind, width, data) in [
+            ("signal", 256, regression),
+            ("signal-classifier", 64, classifier),
+            ("reply", 128, replies),
+        ] {
+            let mut cpu = Network::new_sized(kind, &data, 31, width)?;
+            let mut gpu = cpu.clone();
+            let trainer =
+                Trainer::select_for(&json!("gpu"), cpu.training_rows(&data)?, cpu.params())?;
+            let config = Config {
+                epochs: 1,
+                rate: 0.01,
+                batch: if kind == "signal" { 257 } else { 17 },
+                optimizer: "sgd".into(),
+                accumulation: 1,
+                checkpoint: 0,
+            };
+            let x = cpu.train_epoch(&data, &config)?;
+            let y = gpu.train_epoch_with(&data, &config, &trainer)?;
+            let max = cpu
+                .weights
+                .iter()
+                .zip(&gpu.weights)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max);
+            println!(
+                "{kind} width {width}: loss delta {:e}, max weight delta {max:e}",
+                (x - y).abs()
+            );
+            assert!((x - y).abs() < 2e-4);
+            assert!(max < 1e-4);
+            assert_eq!(cpu.rng_state, gpu.rng_state);
+        }
+        Ok(())
     }
 
     #[test]

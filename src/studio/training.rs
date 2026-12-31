@@ -73,7 +73,8 @@ impl Training {
         let labels: std::collections::BTreeSet<_> = data.iter().map(|s| &s.label).collect();
         ensure!(labels.len() == models[0].labels.len(), "dataset");
         let start = Instant::now();
-        let trainer = Trainer::select(device, data.len())?;
+        let params = models.iter().map(|model| model.params()).sum::<usize>();
+        let trainer = Trainer::select_for(device, data.len(), params)?;
         let report = |done: usize, loss: Option<f32>| {
             let elapsed = start.elapsed().as_secs_f64();
             let eta = (done > 0).then(|| elapsed * (EPOCHS - done) as f64 / done as f64);
@@ -115,6 +116,55 @@ impl Training {
         Ok(self.progress())
     }
 
+    /// Train each independently initialized demo expert in sequence. The
+    /// session is replaced only once the entire candidate network succeeds.
+    pub(super) fn demo(&self, p: &mut Project, device: &Value) -> Result<Value> {
+        let start = Instant::now();
+        let total = p.experts.iter().map(|e| e.remaining).sum::<usize>();
+        let largest = p
+            .experts
+            .iter()
+            .try_fold((0usize, 0usize), |largest, e| -> Result<_> {
+                let rows = e.model.training_rows(&e.data)?;
+                let work = (rows, e.model.params());
+                Ok(
+                    if work.0.saturating_mul(work.1) > largest.0.saturating_mul(largest.1) {
+                        work
+                    } else {
+                        largest
+                    },
+                )
+            })?;
+        let trainer = Trainer::select_for(device, largest.0, largest.1)?;
+        let mut done = 0usize;
+        for e in &mut p.experts {
+            while e.remaining > 0 {
+                ensure!(!self.stop.load(Ordering::Acquire), "cancelled");
+                let elapsed = start.elapsed().as_secs_f64();
+                let mut status = json!({"done":done,"total":total,"elapsed":elapsed,"expert":e.name,
+                    "loss":e.model.loss,"rss":system::rss(),
+                    "eta":(done>0).then(||elapsed*(total-done) as f64/done as f64)});
+                trainer.attach(&mut status);
+                *self.progress.lock().unwrap() = status;
+                e.model
+                    .train_epoch_with(&e.data, &e.config, &trainer)
+                    .map_err(|error| match error.to_string().as_str() {
+                        "gpu_failed" | "gpu_memory" => error,
+                        _ => error.context("train"),
+                    })?;
+                e.remaining -= 1;
+                done += 1;
+            }
+        }
+        ensure!(!self.stop.load(Ordering::Acquire), "cancelled");
+        p.validate()?;
+        p.graph.validate_with(&p.experts, p.mixture.as_ref())?;
+        let mut status = json!({"done":done,"total":total,"elapsed":start.elapsed().as_secs_f64(),"rss":system::rss(),"eta":0.0});
+        trainer.attach(&mut status);
+        *self.progress.lock().unwrap() = status.clone();
+        Ok(status)
+    }
+
     pub(super) fn run(
         &self,
         p: &mut Project,
@@ -130,7 +180,12 @@ impl Training {
         let total = p.experts[idx].remaining;
         ensure!(total > 0 && !p.experts[idx].data.is_empty(), "dataset");
         let start = Instant::now();
-        let trainer = Trainer::select(device, p.experts[idx].data.len())?;
+        let model = &p.experts[idx].model;
+        let trainer = Trainer::select_for(
+            device,
+            model.training_rows(&p.experts[idx].data)?,
+            model.params(),
+        )?;
         for done in 0..=total {
             let elapsed = start.elapsed().as_secs_f64();
             let e = &p.experts[idx];

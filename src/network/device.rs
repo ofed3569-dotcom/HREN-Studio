@@ -15,8 +15,15 @@ pub(crate) struct Trainer {
 const AUTO_MIN_ROWS: usize = 1024;
 
 impl Trainer {
+    #[cfg(test)]
     pub(crate) fn select(choice: &Value, rows: usize) -> Result<Self> {
-        if choice.is_null() || choice == "cpu" || (choice == "auto" && rows < AUTO_MIN_ROWS) {
+        Self::select_for(choice, rows, super::BINS * super::HIDDEN)
+    }
+
+    pub(crate) fn select_for(choice: &Value, rows: usize, params: usize) -> Result<Self> {
+        let minimum_work = AUTO_MIN_ROWS * super::BINS * super::HIDDEN;
+        let work = rows.saturating_mul(params);
+        if choice.is_null() || choice == "cpu" || (choice == "auto" && work < minimum_work) {
             return Ok(Self::default());
         }
         let auto = choice == "auto";

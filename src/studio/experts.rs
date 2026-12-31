@@ -7,8 +7,8 @@ use super::{
 };
 use crate::{
     graph::Graph,
-    network::{Config, Network, Sample, parse_csv},
-    project::{DATA, Expert, Project, read_json, write_json},
+    network::{Config, Network, Sample},
+    project::{Expert, MODEL_FILE_LIMIT, Project, example_data, read_json, write_json},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -42,7 +42,7 @@ pub(super) fn apply(
             let Some(path) = safe_pick(files, "expert", false)? else {
                 return Ok(Mutation::Cancelled);
             };
-            let model: Network = read_json(&path, 4 * 1024 * 1024)?;
+            let model: Network = read_json(&path, MODEL_FILE_LIMIT)?;
             model.validate().context("model")?;
             ensure!(model.epochs > 0, "untrained");
             let name = path
@@ -112,17 +112,30 @@ pub(super) fn apply(
         ExpertCommand::Resume => return Ok(Mutation::Train(number(&v["id"])?)),
         ExpertCommand::Add | ExpertCommand::Train => {
             let config = read_config(&v["config"])?;
+            let kind = if cmd == ExpertCommand::Add {
+                string(&v["kind"])?
+            } else {
+                &p.by_id(number(&v["id"])?)?.model.kind
+            };
             let data = match string(&v["source"])? {
                 "csv" => csv.context("csv")?.to_vec(),
-                "example" => parse_csv(DATA)?,
-                "current" => p.by_id(number(&v["id"])?)?.data.clone(),
+                "example" => example_data(kind).context("dataset")?,
+                "current" if cmd == ExpertCommand::Train => {
+                    p.by_id(number(&v["id"])?)?.data.clone()
+                }
                 _ => bail!("dataset"),
             };
             let remaining = config.epochs;
             let id = if cmd == ExpertCommand::Add {
                 let id = p.next_id()?;
                 let name = string(&v["name"])?.trim().to_string();
-                let model = Network::new(string(&v["kind"])?, &data, 41 + u64::from(id))
+                let width = if v["width"].is_null() {
+                    32
+                } else {
+                    number(&v["width"])? as usize
+                };
+                ensure!(matches!(width, 32 | 64 | 128 | 256), "config");
+                let model = Network::new_sized(kind, &data, 41 + u64::from(id), width)
                     .context("dataset")?;
                 p.experts.push(Expert {
                     id,

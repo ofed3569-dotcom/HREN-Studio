@@ -3,7 +3,7 @@
 
 use crate::{
     graph::Graph,
-    network::{Config, Network, Sample, parse_csv},
+    network::{Config, Network, Sample},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -15,8 +15,13 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+mod demos;
+pub use demos::example_data;
+pub(crate) use demos::plan as demo_plan;
+
 const MIB: usize = 1024 * 1024;
-pub const FILE_LIMIT: usize = 64 * MIB;
+pub const FILE_LIMIT: usize = 256 * MIB;
+pub const MODEL_FILE_LIMIT: usize = 32 * MIB;
 pub const EXPERT_LIMIT: usize = 24;
 pub const DATA: &str = include_str!("../assets/helpdesk.csv");
 
@@ -56,6 +61,10 @@ pub struct Project {
     pub variants: Vec<Variant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mixture: Option<Mixture>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub demo_scenario: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub example_input: Option<String>,
 }
 
 pub fn name_ok(name: &str) -> Result<()> {
@@ -148,6 +157,7 @@ impl Expert {
     pub fn summary(&self) -> Value {
         json!({"id":self.id,"name":self.name,"kind":self.model.kind,"params":self.model.params(),
             "bytes":self.model.bytes(),"epochs":self.model.epochs,"loss":self.model.loss,"labels":self.model.labels,
+            "width":self.model.width(),"inputs":self.model.input_names(),
             "samples":self.data.len(),"config":self.config,"remaining":self.remaining})
     }
 }
@@ -162,44 +172,21 @@ impl Project {
             graph: Graph::default(),
             variants: vec![],
             mixture: None,
+            demo_scenario: None,
+            example_input: None,
         })
     }
     pub fn demo() -> Result<Self> {
         Self::demo_with(&crate::network::Trainer::default())
     }
     pub(crate) fn demo_with(trainer: &crate::network::Trainer) -> Result<Self> {
-        let mut p = Self::new("Help desk")?;
-        for (i, (kind, name)) in [
-            ("word", "Keywords"),
-            ("char", "Spelling"),
-            ("hybrid", "Phrases"),
-        ]
-        .iter()
-        .enumerate()
-        {
-            let data = parse_csv(DATA)?;
-            let mut model = Network::new(kind, &data, 42 + i as u64)?;
-            let config = Config {
-                epochs: 12,
-                rate: 0.01,
-                batch: 16,
-                optimizer: "adam".into(),
-                accumulation: 1,
-                checkpoint: 0,
-            };
-            for _ in 0..config.epochs {
-                model.train_epoch_with(&data, &config, trainer)?;
+        let mut p = demo_plan("helpdesk", false)?;
+        for e in &mut p.experts {
+            while e.remaining > 0 {
+                e.model.train_epoch_with(&e.data, &e.config, trainer)?;
+                e.remaining -= 1;
             }
-            p.experts.push(Expert {
-                id: i as u32 + 1,
-                name: name.to_string(),
-                model,
-                data,
-                config,
-                remaining: 0,
-            });
         }
-        p.graph = Graph::parallel(&[1, 2, 3]);
         p.validate()?;
         p.graph.validate(&p.experts)?;
         Ok(p)
@@ -227,10 +214,16 @@ impl Project {
         let mut ids = std::collections::BTreeSet::new();
         let mut names = std::collections::BTreeSet::new();
         let mut size = 0usize;
+        // Bound worst-case JSON, including optimizer moments after training.
+        // Leave room for configuration, graph fields and escaped names.
+        let mut model_storage = MIB;
         for e in &self.experts {
             ensure!(ids.insert(e.id), "corrupt");
             ensure!(names.insert(e.name.trim().to_lowercase()), "duplicate_name");
             e.check()?;
+            model_storage =
+                model_storage.saturating_add(e.model.params().saturating_mul(64) + 65536);
+            ensure!(model_storage <= FILE_LIMIT, "size");
             // Count JSON escapes before training. Leave room for all model arrays,
             // including Adam buffers which can grow from zeros to full decimals.
             for sample in &e.data {
@@ -267,16 +260,63 @@ impl Project {
             for &id in &m.experts {
                 let e = self.by_id(id)?;
                 ensure!(
-                    e.model.epochs > 0 && e.model.labels == *labels,
+                    e.model.epochs > 0
+                        && !e.model.is_signal()
+                        && !e.model.is_reply()
+                        && e.model.labels == *labels,
                     "incompatible"
                 );
             }
         }
+        if let Some(m) = &self.mixture {
+            model_storage =
+                model_storage.saturating_add(m.gate.params().saturating_mul(64) + 65536);
+        }
+        ensure!(model_storage.saturating_add(size) <= FILE_LIMIT, "size");
+        ensure!(
+            self.demo_scenario
+                .as_deref()
+                .is_none_or(|s| matches!(s, "network" | "text-flow"))
+                && self
+                    .example_input
+                    .as_ref()
+                    .is_none_or(|s| !s.trim().is_empty() && s.len() <= 16384),
+            "corrupt"
+        );
         self.graph.check_draft(&self.experts)
+    }
+    pub fn evaluation_example(&self) -> Option<(&'static str, &'static str)> {
+        match self.demo_scenario.as_deref() {
+            Some("network") => Some(("signal", demos::NETWORK_TEST)),
+            Some("text-flow") => Some(("reply", demos::TEXT_TEST)),
+            _ => None,
+        }
+    }
+    /// Resident allocation estimate for candidate copies, excluding OS/renderer.
+    pub fn working_bytes(&self) -> usize {
+        let models = self
+            .experts
+            .iter()
+            .map(|e| {
+                e.model.bytes()
+                    + e.data
+                        .iter()
+                        .map(|row| row.text.len() + row.label.len() + std::mem::size_of::<Sample>())
+                        .sum::<usize>()
+            })
+            .sum::<usize>();
+        models + self.mixture.as_ref().map_or(0, |m| m.gate.bytes()) + MIB
     }
     pub fn summary(&self) -> Value {
         let mixture=self.mixture.as_ref().map(|m| json!({"experts":m.experts,"params":m.gate.params(),"loss":m.gate.loss,"bytes":m.gate.bytes()}));
-        json!({"name":self.name,"experts":self.experts.iter().map(Expert::summary).collect::<Vec<_>>(),"graph":self.graph,"variants":self.variants,"mixture":mixture})
+        let mut value = json!({"name":self.name,"experts":self.experts.iter().map(Expert::summary).collect::<Vec<_>>(),"graph":self.graph,"variants":self.variants,"mixture":mixture});
+        if let Some(scenario) = &self.demo_scenario {
+            value["demoScenario"] = json!(scenario);
+        }
+        if let Some(input) = &self.example_input {
+            value["exampleInput"] = json!(input);
+        }
+        value
     }
     pub fn load(path: &Path) -> Result<Self> {
         let p: Self = read_json(path, FILE_LIMIT)?;
@@ -285,6 +325,10 @@ impl Project {
     }
     pub fn save(&self, path: &Path) -> Result<()> {
         self.validate()?;
+        check_memory(
+            crate::system::available(),
+            self.working_bytes().saturating_mul(7),
+        )?;
         write_json(path, self)
     }
 }

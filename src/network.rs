@@ -1,21 +1,29 @@
 // Copyright (c) 2026 me@olegfed.ru
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-HREN-Commercial
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem::size_of;
 
+mod data;
+pub use data::parse_training_csv;
 mod device;
 pub(crate) use device::Trainer;
 #[cfg(windows)]
 mod gpu;
 pub mod mixture;
+#[cfg(test)]
+mod types_tests;
 
 const FORMAT_VERSION: u32 = 1;
 const BINS: usize = 256;
 const HIDDEN: usize = 32;
-const MAX_LABELS: usize = 64;
+const MAX_WIDTH: usize = 256;
+const MAX_CLASS_LABELS: usize = 64;
+const MAX_LABELS: usize = 256;
+pub(crate) const MAX_PARAMS: usize =
+    2 * BINS * MAX_WIDTH + MAX_WIDTH + MAX_LABELS * (MAX_WIDTH + 1);
 const MAX_ROWS: usize = 20_000;
 const MAX_TEXT: usize = 16 * 1024;
 const MAX_LABEL: usize = 128;
@@ -89,6 +97,22 @@ pub struct Network {
     second_moment: Vec<f32>,
     adam_steps: u64,
     rng_state: u64,
+    #[serde(default = "default_width", skip_serializing_if = "is_default_width")]
+    width: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    input_names: Vec<String>,
+}
+
+fn default_width() -> usize {
+    HIDDEN
+}
+
+fn is_default_width(width: &usize) -> bool {
+    *width == HIDDEN
+}
+
+fn valid_width(width: usize) -> bool {
+    matches!(width, 32 | 64 | 128 | 256)
 }
 
 // Contiguous parameter blocks make the sparse input projection and backpropagation simple.
@@ -100,10 +124,15 @@ struct Layout {
 }
 
 impl Layout {
+    #[cfg(test)]
     fn new(input: usize, classes: usize) -> Self {
-        let hidden_bias = input * HIDDEN;
-        let output_weights = hidden_bias + HIDDEN;
-        let output_bias = output_weights + classes * HIDDEN;
+        Self::sized(input, classes, HIDDEN)
+    }
+
+    fn sized(input: usize, classes: usize, width: usize) -> Self {
+        let hidden_bias = input * width;
+        let output_weights = hidden_bias + width;
+        let output_bias = output_weights + classes * width;
         Self {
             hidden_bias,
             output_weights,
@@ -116,8 +145,8 @@ impl Layout {
 fn input_size(kind: &str) -> Result<usize> {
     match kind {
         "word" | "char" => Ok(BINS),
-        "hybrid" => Ok(2 * BINS),
-        _ => bail!("Feature kind must be word, char or hybrid"),
+        "hybrid" | "reply" => Ok(2 * BINS),
+        _ => bail!("Unsupported text feature kind"),
     }
 }
 
@@ -146,8 +175,8 @@ fn validate_dataset(samples: &[Sample]) -> Result<BTreeSet<&str>> {
         validate_sample(sample, i + 1, &mut bytes)?;
         labels.insert(sample.label.as_str());
         ensure!(
-            labels.len() <= MAX_LABELS,
-            "Dataset exceeds {MAX_LABELS} distinct labels"
+            labels.len() <= MAX_CLASS_LABELS,
+            "Dataset exceeds {MAX_CLASS_LABELS} distinct labels"
         );
     }
     Ok(labels)
@@ -254,7 +283,7 @@ fn features(kind: &str, text: &str) -> Vec<(usize, f32)> {
 
 #[derive(Clone, Copy)]
 struct Forward {
-    hidden: [f32; HIDDEN],
+    hidden: [f32; MAX_WIDTH],
     scores: [f32; MAX_LABELS],
     probabilities: [f32; MAX_LABELS],
     max_score: f32,
@@ -276,25 +305,52 @@ fn softmax(scores: &[f32], probabilities: &mut [f32]) -> (f32, f32) {
 
 impl Network {
     pub fn new(kind: &str, samples: &[Sample], seed: u64) -> Result<Self> {
-        let input = input_size(kind)?;
-        let labels: Vec<String> = validate_dataset(samples)?
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+        Self::new_sized(kind, samples, seed, HIDDEN)
+    }
+
+    pub fn new_sized(kind: &str, samples: &[Sample], seed: u64, width: usize) -> Result<Self> {
         ensure!(
-            labels.len() >= 2,
-            "Training requires at least two distinct labels"
+            valid_width(width),
+            "Hidden width must be 32, 64, 128 or 256"
         );
-        Ok(Self::initialize(kind, labels, seed, input))
+        let schema = data::schema(kind, samples)?;
+        ensure!(
+            kind == "signal" || schema.labels.len() >= 2,
+            "Training requires at least two distinct labels or reply tokens"
+        );
+        let input = if matches!(kind, "signal" | "signal-classifier") {
+            schema.inputs.len()
+        } else {
+            input_size(kind)?
+        };
+        Ok(Self::initialize_sized(
+            kind,
+            schema.labels,
+            schema.inputs,
+            seed,
+            input,
+            width,
+        ))
     }
 
     fn initialize(kind: &str, labels: Vec<String>, seed: u64, input: usize) -> Self {
+        Self::initialize_sized(kind, labels, vec![], seed, input, HIDDEN)
+    }
+
+    fn initialize_sized(
+        kind: &str,
+        labels: Vec<String>,
+        input_names: Vec<String>,
+        seed: u64,
+        input: usize,
+        width: usize,
+    ) -> Self {
         let classes = labels.len();
-        let layout = Layout::new(input, classes);
+        let layout = Layout::sized(input, classes, width);
         let mut weights = vec![0.0; layout.params];
         let mut rng_state = seed;
-        let input_bound = (6.0 / (input + HIDDEN) as f32).sqrt();
-        let output_bound = (6.0 / (HIDDEN + classes) as f32).sqrt();
+        let input_bound = (6.0 / (input + width) as f32).sqrt();
+        let output_bound = (6.0 / (width + classes) as f32).sqrt();
         for weight in &mut weights[..layout.hidden_bias] {
             *weight = uniform_weight(&mut rng_state, input_bound);
         }
@@ -312,7 +368,45 @@ impl Network {
             second_moment: vec![0.0; layout.params],
             adam_steps: 0,
             rng_state,
+            width,
+            input_names,
         }
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    pub fn is_signal(&self) -> bool {
+        matches!(self.kind.as_str(), "signal" | "signal-classifier")
+    }
+
+    pub fn is_regression(&self) -> bool {
+        self.kind == "signal"
+    }
+
+    pub fn is_reply(&self) -> bool {
+        self.kind == "reply"
+    }
+
+    pub fn input_names(&self) -> &[String] {
+        &self.input_names
+    }
+
+    fn input_count(&self) -> Result<usize> {
+        if self.is_signal() {
+            Ok(self.input_names.len())
+        } else {
+            input_size(&self.kind)
+        }
+    }
+
+    fn layout(&self) -> Result<Layout> {
+        Ok(Layout::sized(
+            self.input_count()?,
+            self.labels.len(),
+            self.width,
+        ))
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -320,19 +414,62 @@ impl Network {
             self.version == FORMAT_VERSION,
             "Unsupported network format version"
         );
-        let input = input_size(&self.kind)?;
+        ensure!(valid_width(self.width), "Invalid model hidden width");
+        let input = self.input_count()?;
+        if self.is_signal() {
+            ensure!(
+                (1..=data::MAX_SIGNAL_FIELDS).contains(&input),
+                "Invalid signal input count"
+            );
+            for name in &self.input_names {
+                data::validate_field(name)?;
+            }
+            ensure!(
+                self.input_names.windows(2).all(|pair| pair[0] < pair[1]),
+                "Signal input fields must be sorted and unique"
+            );
+        } else {
+            ensure!(
+                self.input_names.is_empty(),
+                "Text model contains signal input fields"
+            );
+        }
+        let (minimum, maximum) = if self.is_regression() {
+            (1, data::MAX_SIGNAL_FIELDS)
+        } else if self.is_reply() {
+            (2, MAX_LABELS)
+        } else {
+            (2, MAX_CLASS_LABELS)
+        };
         ensure!(
-            (2..=MAX_LABELS).contains(&self.labels.len()),
-            "Model must have between 2 and {MAX_LABELS} labels"
+            (minimum..=maximum).contains(&self.labels.len()),
+            "Model has an invalid output count"
         );
         for label in &self.labels {
-            validate_label(label)?;
+            if self.is_regression() {
+                data::validate_field(label)?;
+            } else {
+                validate_label(label)?;
+                if self.is_reply() {
+                    ensure!(
+                        label.trim() == label && label.split_whitespace().count() == 1,
+                        "Reply model has an invalid token"
+                    );
+                }
+            }
+        }
+        if self.is_reply() {
+            ensure!(
+                self.labels.iter().any(|label| label == data::EOS),
+                "Reply model has no end token"
+            );
         }
         ensure!(
             self.labels.windows(2).all(|pair| pair[0] < pair[1]),
             "Model labels must be sorted and unique"
         );
-        let params = Layout::new(input, self.labels.len()).params;
+        let params = Layout::sized(input, self.labels.len(), self.width).params;
+        ensure!(params <= MAX_PARAMS, "Model parameter limit exceeded");
         ensure!(
             self.weights.len() == params
                 && self.first_moment.len() == params
@@ -383,16 +520,15 @@ impl Network {
     }
 
     pub fn validate_samples(&self, samples: &[Sample]) -> Result<()> {
+        self.training_rows(samples).map(drop)
+    }
+
+    /// The number of independent training rows, including expanded reply tokens.
+    pub fn training_rows(&self, samples: &[Sample]) -> Result<usize> {
         self.validate()?;
-        for label in validate_dataset(samples)? {
-            ensure!(
-                self.labels
-                    .binary_search_by(|known| known.as_str().cmp(label))
-                    .is_ok(),
-                "Unknown label in training data: {label}"
-            );
-        }
-        Ok(())
+        let schema = data::schema(&self.kind, samples)?;
+        data::check_schema(self, &schema)?;
+        Ok(schema.rows)
     }
 
     pub fn train_epoch(&mut self, samples: &[Sample], cfg: &Config) -> Result<f32> {
@@ -404,7 +540,8 @@ impl Network {
         cfg: &Config,
         trainer: &Trainer,
     ) -> Result<f32> {
-        self.validate_samples(samples)?;
+        self.validate()?;
+        let rows = data::prepare(self, samples)?;
         cfg.validate()?;
         ensure!(
             self.epochs < MAX_TOTAL_EPOCHS,
@@ -412,7 +549,7 @@ impl Network {
         );
         // Commit the epoch only after all calculations and model validation succeed.
         let mut candidate = self.clone();
-        let loss = candidate.run_epoch(samples, cfg, trainer)?;
+        let loss = candidate.run_epoch(&rows, cfg, trainer)?;
         candidate.epochs += 1;
         candidate.loss = Some(loss);
         candidate.validate()?;
@@ -420,11 +557,16 @@ impl Network {
         Ok(loss)
     }
 
-    fn run_epoch(&mut self, samples: &[Sample], cfg: &Config, trainer: &Trainer) -> Result<f32> {
+    fn run_epoch(
+        &mut self,
+        rows: &[data::Row<'_>],
+        cfg: &Config,
+        trainer: &Trainer,
+    ) -> Result<f32> {
         #[cfg(not(windows))]
         let _ = trainer;
-        let layout = Layout::new(input_size(&self.kind)?, self.labels.len());
-        let mut order: Vec<usize> = (0..samples.len()).collect();
+        let layout = self.layout()?;
+        let mut order: Vec<usize> = (0..rows.len()).collect();
         for i in (1..order.len()).rev() {
             let j = (random(&mut self.rng_state) % ((i + 1) as u64)) as usize;
             order.swap(i, j);
@@ -436,56 +578,44 @@ impl Network {
             gradient.fill(0.0);
             #[cfg(windows)]
             if let Some(gpu) = &trainer.gpu {
-                total_loss += self.gpu_group(gpu, samples, group, &mut gradient)?;
+                total_loss += self.gpu_group(gpu, rows, group, &mut gradient)?;
                 self.apply_gradient(&gradient, group.len(), cfg)?;
                 continue;
             }
             for &index in group {
-                let sample = &samples[index];
-                let target = self.labels.binary_search(&sample.label).map_err(|_| {
-                    anyhow::anyhow!("Unknown label in training data: {}", sample.label)
-                })?;
-                let input = features(&self.kind, &sample.text);
+                let row = &rows[index];
+                let input = row.features(&self.kind);
                 let forward = self.forward(&layout, &input);
-                total_loss += f64::from(self.accumulate_gradient(
-                    &layout,
-                    &input,
-                    target,
-                    &forward,
-                    &mut gradient,
-                ));
+                let (loss, deltas) = self.loss_deltas(&row.target, &forward);
+                total_loss += f64::from(loss);
+                self.accumulate_logits_gradient(&layout, &input, &forward, &deltas, &mut gradient);
             }
             self.apply_gradient(&gradient, group.len(), cfg)?;
         }
-        Ok((total_loss / samples.len() as f64) as f32)
+        Ok((total_loss / rows.len() as f64) as f32)
     }
 
     #[cfg(windows)]
     fn gpu_group(
         &self,
         gpu: &gpu::Gpu,
-        samples: &[Sample],
+        rows: &[data::Row<'_>],
         group: &[usize],
         gradient: &mut [f32],
     ) -> Result<f64> {
         let mut loss = 0.0;
         for chunk in group.chunks(gpu::ROWS) {
-            let rows: Vec<_> = chunk
+            let inputs: Vec<_> = chunk
                 .iter()
-                .map(|&i| features(&self.kind, &samples[i].text))
+                .map(|&i| rows[i].features(&self.kind))
                 .collect();
-            let refs: Vec<_> = rows.iter().map(Vec::as_slice).collect();
+            let refs: Vec<_> = inputs.iter().map(Vec::as_slice).collect();
             let pass = gpu.forward(self, &refs)?;
             let mut deltas = Vec::with_capacity(chunk.len());
-            for (&index, f) in chunk.iter().zip(&pass.output) {
-                let target = self
-                    .labels
-                    .binary_search(&samples[index].label)
-                    .map_err(|_| anyhow::anyhow!("dataset"))?;
-                loss += f64::from(f.max_score - f.scores[target] + f.log_sum);
-                let mut d = f.probabilities;
-                d[target] -= 1.0;
-                deltas.push(d);
+            for (&index, forward) in chunk.iter().zip(&pass.output) {
+                let (row_loss, delta) = self.loss_deltas(&rows[index].target, forward);
+                loss += f64::from(row_loss);
+                deltas.push(delta);
             }
             gpu.backward(pass, &deltas, gradient)?;
         }
@@ -493,28 +623,47 @@ impl Network {
     }
 
     fn forward(&self, layout: &Layout, input: &[(usize, f32)]) -> Forward {
-        let mut hidden = [0.0; HIDDEN];
-        hidden.copy_from_slice(&self.weights[layout.hidden_bias..layout.output_weights]);
+        let width = self.width;
+        let mut hidden = [0.0; MAX_WIDTH];
+        hidden[..width].copy_from_slice(&self.weights[layout.hidden_bias..layout.output_weights]);
         for &(index, value) in input {
-            let start = index * HIDDEN;
-            for (unit, &weight) in hidden.iter_mut().zip(&self.weights[start..start + HIDDEN]) {
+            let start = index * width;
+            for (unit, &weight) in hidden[..width]
+                .iter_mut()
+                .zip(&self.weights[start..start + width])
+            {
                 *unit += value * weight;
             }
         }
-        for unit in &mut hidden {
+        for unit in &mut hidden[..width] {
             *unit = unit.tanh();
         }
         let classes = self.labels.len();
         let mut scores = [0.0; MAX_LABELS];
         for (class, score) in scores[..classes].iter_mut().enumerate() {
             *score = self.weights[layout.output_bias + class];
-            let start = layout.output_weights + class * HIDDEN;
-            for (&unit, &weight) in hidden.iter().zip(&self.weights[start..start + HIDDEN]) {
+            let start = layout.output_weights + class * width;
+            for (&unit, &weight) in hidden[..width]
+                .iter()
+                .zip(&self.weights[start..start + width])
+            {
                 *score += unit * weight;
             }
         }
+        self.complete_forward(hidden, scores)
+    }
+
+    fn complete_forward(&self, hidden: [f32; MAX_WIDTH], scores: [f32; MAX_LABELS]) -> Forward {
+        let classes = self.labels.len();
         let mut probabilities = [0.0; MAX_LABELS];
-        let (max_score, log_sum) = softmax(&scores[..classes], &mut probabilities[..classes]);
+        let (max_score, log_sum) = if self.is_regression() {
+            for (&score, value) in scores[..classes].iter().zip(&mut probabilities[..classes]) {
+                *value = score.tanh();
+            }
+            (0.0, 0.0)
+        } else {
+            softmax(&scores[..classes], &mut probabilities[..classes])
+        };
         Forward {
             hidden,
             scores,
@@ -524,6 +673,32 @@ impl Network {
         }
     }
 
+    fn loss_deltas(&self, target: &data::Target, forward: &Forward) -> (f32, [f32; MAX_LABELS]) {
+        match target {
+            data::Target::Class(target) => {
+                let mut deltas = forward.probabilities;
+                deltas[*target] -= 1.0;
+                (
+                    forward.max_score - forward.scores[*target] + forward.log_sum,
+                    deltas,
+                )
+            }
+            data::Target::Values(expected) => {
+                let mut deltas = [0.0; MAX_LABELS];
+                let scale = 1.0 / expected.len() as f32;
+                let mut squared = 0.0;
+                for (i, &target) in expected.iter().enumerate() {
+                    let output = forward.probabilities[i];
+                    let error = output - target;
+                    squared += error * error;
+                    deltas[i] = 2.0 * scale * error * (1.0 - output * output);
+                }
+                (squared * scale, deltas)
+            }
+        }
+    }
+
+    #[cfg(test)]
     fn accumulate_gradient(
         &self,
         layout: &Layout,
@@ -532,11 +707,9 @@ impl Network {
         forward: &Forward,
         gradient: &mut [f32],
     ) -> f32 {
-        let mut deltas = forward.probabilities;
-        deltas[target] -= 1.0;
+        let (loss, deltas) = self.loss_deltas(&data::Target::Class(target), forward);
         self.accumulate_logits_gradient(layout, input, forward, &deltas, gradient);
-        // Cross-entropy from logits remains finite when the target probability underflows.
-        forward.max_score - forward.scores[target] + forward.log_sum
+        loss
     }
 
     fn accumulate_logits_gradient(
@@ -547,22 +720,23 @@ impl Network {
         deltas: &[f32],
         gradient: &mut [f32],
     ) {
-        let mut hidden_delta = [0.0; HIDDEN];
+        let width = self.width;
+        let mut hidden_delta = [0.0; MAX_WIDTH];
         for (class, &delta) in deltas[..self.labels.len()].iter().enumerate() {
             gradient[layout.output_bias + class] += delta;
-            let start = layout.output_weights + class * HIDDEN;
-            for (h, hidden_delta) in hidden_delta.iter_mut().enumerate() {
+            let start = layout.output_weights + class * width;
+            for (h, hidden_delta) in hidden_delta[..width].iter_mut().enumerate() {
                 gradient[start + h] += delta * forward.hidden[h];
                 *hidden_delta += delta * self.weights[start + h];
             }
         }
-        for (h, delta) in hidden_delta.iter_mut().enumerate() {
+        for (h, delta) in hidden_delta[..width].iter_mut().enumerate() {
             *delta *= 1.0 - forward.hidden[h] * forward.hidden[h];
             gradient[layout.hidden_bias + h] += *delta;
         }
         for &(index, value) in input {
-            let start = index * HIDDEN;
-            for (h, &delta) in hidden_delta.iter().enumerate() {
+            let start = index * width;
+            for (h, &delta) in hidden_delta[..width].iter().enumerate() {
                 gradient[start + h] += value * delta;
             }
         }
@@ -599,16 +773,64 @@ impl Network {
         Ok(())
     }
 
+    /// Class probabilities, next-token probabilities or normalized real outputs
+    /// in the order of the stored labels.
     pub fn predict(&self, text: &str) -> Result<Vec<f32>> {
         self.validate()?;
         ensure!(
             text.len() <= MAX_TEXT,
             "Input exceeds {MAX_TEXT} UTF-8 bytes"
         );
-        let layout = Layout::new(input_size(&self.kind)?, self.labels.len());
-        let input = features(&self.kind, text);
-        let forward = self.forward(&layout, &input);
+        if self.is_signal() {
+            return self.predict_signals(&data::parse_signals(text)?);
+        }
+        let input = if self.is_reply() {
+            data::reply_input(text, &[], 0)
+        } else {
+            features(&self.kind, text)
+        };
+        let forward = self.forward(&self.layout()?, &input);
         Ok(forward.probabilities[..self.labels.len()].to_vec())
+    }
+
+    pub fn predict_signals(&self, signals: &BTreeMap<String, f32>) -> Result<Vec<f32>> {
+        self.validate()?;
+        ensure!(self.is_signal(), "Model does not accept numeric signals");
+        let input = data::signal_features(signals, &self.input_names)?;
+        let forward = self.forward(&self.layout()?, &input);
+        Ok(forward.probabilities[..self.labels.len()].to_vec())
+    }
+
+    /// Greedy deterministic word generation, bounded by EOS and max_tokens.
+    pub fn generate(&self, text: &str, max_tokens: usize) -> Result<String> {
+        self.validate()?;
+        ensure!(self.is_reply(), "Model is not a reply expert");
+        ensure!(
+            (1..=data::MAX_REPLY_WORDS).contains(&max_tokens),
+            "Reply token limit must be 1 to 64"
+        );
+        ensure!(
+            text.len() <= MAX_TEXT && !text.trim().is_empty(),
+            "Invalid reply prompt"
+        );
+        let layout = self.layout()?;
+        let mut words = Vec::new();
+        for position in 0..max_tokens {
+            let input = data::reply_input(text, &words, position);
+            let forward = self.forward(&layout, &input);
+            let index = forward.probabilities[..self.labels.len()]
+                .iter()
+                .enumerate()
+                .max_by(|(_, a), (_, b)| a.total_cmp(b))
+                .map(|(i, _)| i)
+                .context("Reply vocabulary is empty")?;
+            let word = self.labels[index].as_str();
+            if word == data::EOS {
+                break;
+            }
+            words.push(word);
+        }
+        Ok(words.join(" "))
     }
 
     pub fn params(&self) -> usize {
@@ -723,8 +945,8 @@ pub fn parse_csv(text: &str) -> Result<Vec<Sample>> {
         validate_sample(&sample, samples.len() + 1, &mut bytes)?;
         labels.insert(sample.label.clone());
         ensure!(
-            labels.len() <= MAX_LABELS,
-            "Dataset exceeds {MAX_LABELS} distinct labels"
+            labels.len() <= MAX_CLASS_LABELS,
+            "Dataset exceeds {MAX_CLASS_LABELS} distinct labels"
         );
         samples.push(sample);
     }

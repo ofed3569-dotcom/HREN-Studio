@@ -595,3 +595,265 @@ fn hardware_gpu_demo_joint_training_and_reopen() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn feedback_network_runs_independent_experts_and_preserves_weights() -> Result<()> {
+    let dir = Temp::new();
+    let studio = Studio::new(&dir.0)?;
+    let call = |command: &str, args: Value| studio.request(command, &args, &dir);
+    let demo = call("demo", json!({"scenario":"network","device":"cpu"}))?;
+    let graph = demo["project"]["graph"].clone();
+    assert_eq!(demo["project"]["experts"].as_array().unwrap().len(), 4);
+    assert_eq!(demo["training"]["done"], demo["training"]["total"]);
+    let query = demo["project"]["exampleInput"].as_str().unwrap();
+    let result = call("predict", json!({"graph":graph,"text":query}))?;
+    assert_eq!(result["result"]["rounds"], 6);
+    let trace = result["result"]["trace"].as_array().unwrap();
+    let round_node = |round, id| {
+        trace
+            .iter()
+            .find(|step| step["round"] == round && step["id"] == id)
+            .unwrap()
+    };
+    assert_eq!(round_node(1, 5)["values"]["cooling"], 0.);
+    for round in 2..=6 {
+        assert_eq!(
+            round_node(round, 5)["values"]["cooling"],
+            round_node(round - 1, 4)["values"]["cooling"]
+        );
+    }
+    let output = result["result"]["values"].clone();
+    let fields = output.as_object().unwrap();
+    assert_eq!(fields.keys().collect::<Vec<_>>(), ["margin", "risk"]);
+    assert_eq!(result["result"]["active"], result["result"]["total"]);
+    let mut shorter = graph.clone();
+    shorter["rounds"] = json!(2);
+    call("saveVariant", json!({"graph":shorter,"name":"Two rounds"}))?;
+    let short = call("predict", json!({"graph":shorter,"text":query}))?;
+    assert_eq!(short["result"]["rounds"], 2);
+    assert!(
+        (output["risk"].as_f64().unwrap() - short["result"]["values"]["risk"].as_f64().unwrap())
+            .abs()
+            > 0.0001
+    );
+    let evaluation = call("evaluate", json!({"graph":graph,"demo":true}))?;
+    assert_eq!(evaluation["task"], "signal");
+    assert_eq!(evaluation["systems"].as_array().unwrap().len(), 2);
+    assert_eq!(evaluation["systems"][0]["total"], 24);
+    let mae = evaluation["systems"][0]["mae"].as_f64().unwrap();
+    eprintln!(
+        "CPU feedback demo (ms={}): output={output}, test MAE={mae}, RMSE={}",
+        demo["training"]["elapsed"].as_f64().unwrap() * 1000.,
+        evaluation["systems"][0]["rmse"]
+    );
+    assert!(mae < 0.08, "held-out network MAE {mae}");
+
+    // The full graph rejects the combinational cycle if the delay is removed.
+    let mut bad = graph.clone();
+    bad["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|n| n["id"] != 5);
+    bad["edges"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|e| e["from"] != 5 && e["to"] != 5);
+    bad["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"from":6,"to":4,"port":0}));
+    assert!(call("validate", json!({"graph":bad})).is_err());
+
+    // Adding another independently trained expert changes neither other
+    // models nor the currently executing graph. The exported bytes prove it.
+    call("export", json!({"id":1}))?;
+    let first = fs::read(dir.choose("expert", false).unwrap())?;
+    let add = call(
+        "add",
+        json!({"graph":graph,"name":"Extra specialist","kind":"signal-classifier",
+        "width":64,"source":"example","config":config(10),"device":"cpu"}),
+    )?;
+    assert_eq!(add["project"]["experts"][4]["width"], 64);
+    call("export", json!({"id":1}))?;
+    assert_eq!(first, fs::read(dir.choose("expert", false).unwrap())?);
+    call("save", json!({"graph":graph}))?;
+    let reopened = Studio::new(&dir.0)?;
+    let loaded = reopened.request("open", &json!({}), &dir)?;
+    assert_eq!(
+        loaded["project"]["exampleInput"],
+        demo["project"]["exampleInput"]
+    );
+    let again = reopened.request("predict", &json!({"graph":graph,"text":query}), &dir)?;
+    assert_eq!(again["result"]["values"], output);
+    Ok(())
+}
+
+#[test]
+fn independently_imported_csv_experts_exchange_actual_named_values() -> Result<()> {
+    let dir = Temp::new();
+    let studio = Studio::new(&dir.0)?;
+    let call = |command: &str, args: Value| studio.request(command, &args, &dir);
+    call("new", json!({"name":"Mixed expert task"}))?;
+    let file = dir.choose("csv", false).unwrap();
+    fs::write(
+        &file,
+        "text,label\nurgent please,alert\nemergency now,alert\nurgent emergency,alert\nnormal task,normal\nregular task,normal\nnormal regular,normal\n",
+    )?;
+    call("csv", json!({"kind":"hybrid"}))?;
+    call(
+        "add",
+        json!({"graph":blank(),"name":"Urgency","kind":"hybrid","width":32,"source":"csv","config":config(40),"device":"cpu"}),
+    )?;
+    fs::write(
+        &file,
+        "in:alert,out:risk\n0,0\n0.25,0.2\n0.5,0.4\n0.75,0.6\n1,0.8\n",
+    )?;
+    call("csv", json!({"kind":"signal"}))?;
+    call(
+        "add",
+        json!({"graph":blank(),"name":"Risk","kind":"signal","width":64,"source":"csv","config":config(100),"device":"cpu"}),
+    )?;
+    let graph = json!({"rounds":1,"nodes":[
+        {"id":1,"kind":"input","x":0,"y":0},
+        {"id":2,"kind":"expert","expert":1,"x":200,"y":0},
+        {"id":3,"kind":"expert","expert":2,"x":400,"y":0},
+        {"id":4,"kind":"output","x":600,"y":0}
+    ],"edges":[{"from":1,"to":2},{"from":2,"to":3},{"from":3,"to":4}]});
+    let high = call("predict", json!({"graph":graph,"text":"urgent now"}))?;
+    let low = call("predict", json!({"graph":graph,"text":"regular normal"}))?;
+    let risk = |p: &Value| p["result"]["values"]["risk"].as_f64().unwrap();
+    assert!(
+        risk(&high) > risk(&low) + 0.4,
+        "actual risk high={} low={}",
+        risk(&high),
+        risk(&low)
+    );
+    let first = high["result"]["trace"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["expert"] == 1)
+        .unwrap();
+    let signal = first["values"]["alert"].as_f64().unwrap();
+    let standalone = call(
+        "predict",
+        json!({"single":2,"text":json!({"alert":signal}).to_string()}),
+    )?;
+    assert!((risk(&high) - risk(&standalone)).abs() < 1e-6);
+    // A numeric expert cannot be fed raw text in place of its required signal.
+    let mut bypass = graph.clone();
+    bypass["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|n| n["id"] != 2);
+    bypass["edges"] = json!([{"from":1,"to":3},{"from":3,"to":4}]);
+    assert!(call("predict", json!({"graph":bypass,"text":"urgent now"})).is_err());
+    // Changing the selected CSV format is caught before any model changes.
+    let state = call("state", Value::Null)?;
+    call("csv", json!({"kind":"signal"}))?;
+    assert!(call("add",json!({"graph":graph,"name":"Wrong format","kind":"reply","source":"csv","config":config(1)})).is_err());
+    assert_eq!(call("state", Value::Null)?["project"], state["project"]);
+    Ok(())
+}
+
+#[test]
+fn independently_trained_text_experts_pass_generated_text_to_next_node() -> Result<()> {
+    let dir = Temp::new();
+    let studio = Studio::new(&dir.0)?;
+    let call = |command: &str, args: Value| studio.request(command, &args, &dir);
+    let project = call("demo", json!({"scenario":"text-flow","device":"cpu"}))?;
+    let graph = project["project"]["graph"].clone();
+    let result = call("predict", json!({"graph":graph,"text":"urgent package"}))?;
+    let trace = result["result"]["trace"].as_array().unwrap();
+    let intent = trace.iter().find(|s| s["expert"] == 1).unwrap()["text"]
+        .as_str()
+        .unwrap();
+    let response = result["result"]["text"].as_str().unwrap();
+    let standalone = call("predict", json!({"single":2,"text":intent}))?;
+    assert_eq!(standalone["result"]["text"], response);
+    assert_eq!(intent, "delivery");
+    assert_eq!(response, "check tracking");
+    let other = call("predict", json!({"graph":graph,"text":"payment invoice"}))?;
+    assert_eq!(other["result"]["text"], "review invoice");
+    let evaluation = call("evaluate", json!({"graph":graph,"demo":true}))?;
+    assert_eq!(evaluation["task"], "reply");
+    let correct = evaluation["systems"][0]["correct"].as_u64().unwrap();
+    eprintln!(
+        "CPU text experts ms={}, held-out {correct}/9",
+        project["training"]["elapsed"].as_f64().unwrap() * 1000.
+    );
+    assert!(correct >= 7, "held-out {correct}/9");
+    call("save", json!({"graph":graph}))?;
+    let reopened = Studio::new(&dir.0)?;
+    reopened.request("open", &json!({}), &dir)?;
+    let repeat = reopened.request(
+        "predict",
+        &json!({"graph":graph,"text":"urgent package"}),
+        &dir,
+    )?;
+    assert_eq!(repeat["result"]["text"], response);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a physical Direct3D 11 GPU"]
+fn hardware_gpu_composable_experts_and_feedback() -> Result<()> {
+    for scenario in ["network", "text-flow"] {
+        let mut baseline: Option<Value> = None;
+        for device in ["cpu", "gpu"] {
+            let dir = Temp::new();
+            let studio = Studio::new(&dir.0)?;
+            let call = |command: &str, args: Value| studio.request(command, &args, &dir);
+            let demo = call("demo", json!({"scenario":scenario,"device":device}))?;
+            assert_eq!(demo["training"]["device"], device);
+            let graph = demo["project"]["graph"].clone();
+            let result = call(
+                "predict",
+                json!({"graph":graph,"text":demo["project"]["exampleInput"]}),
+            )?;
+            let evaluation = call("evaluate", json!({"graph":graph,"demo":true}))?;
+            println!(
+                "{scenario} {device}: training={}, result={}, evaluation={}",
+                demo["training"],
+                if scenario == "network" {
+                    &result["result"]["values"]
+                } else {
+                    &result["result"]["text"]
+                },
+                evaluation["systems"][0]
+            );
+            if scenario == "network" {
+                assert!(evaluation["systems"][0]["mae"].as_f64().unwrap() < 0.08);
+                let actual = &result["result"]["values"];
+                if let Some(cpu) = &baseline {
+                    for (key, value) in cpu.as_object().unwrap() {
+                        assert!(
+                            (value.as_f64().unwrap() - actual[key].as_f64().unwrap()).abs() < 0.003
+                        );
+                    }
+                } else {
+                    baseline = Some(actual.clone());
+                }
+            } else {
+                assert_eq!(result["result"]["text"], "check tracking");
+                assert!(evaluation["systems"][0]["correct"].as_u64().unwrap() >= 7);
+            }
+            call("save", json!({"graph":graph}))?;
+            let reopened = Studio::new(&dir.0)?;
+            reopened.request("open", &json!({}), &dir)?;
+            // Switch the first expert to CPU continuation without touching others.
+            let trained = reopened.request(
+                "train",
+                &json!({"graph":graph,"id":1,"device":"cpu","source":"current","config":config(1)}),
+                &dir,
+            )?;
+            assert_eq!(trained["training"]["device"], "cpu");
+            assert_eq!(
+                trained["project"]["experts"][1],
+                demo["project"]["experts"][1]
+            );
+        }
+    }
+    Ok(())
+}
