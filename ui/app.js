@@ -258,7 +258,7 @@ function requestEstimate(){
   estimateInputValid=readArchitecture()&&readConfig(false);
   if(!estimateInputValid){resetEstimate();updateEstimatePanel();return Promise.resolve(null)}
   const key=estimateKey();
-  if(estimateJob?.key===key)return estimateJob.promise;
+  if(estimateJob?.key===key&&vm.estimateStatus!=='idle')return estimateJob.promise;
   const job={key,promise:null};
   estimateJob=job;
   job.promise=vm.estimateExpert(edit).then(result=>{
@@ -282,7 +282,7 @@ async function startTraining(){
   if(edit!==draft||!dialog.open||step!==3||!$('architectureEstimate')||estimateKey()!==key||!estimate?.fits)return;
   await training(edit.id?'train':'add',edit);
 }
-dialog.addEventListener('close',resetEstimate);
+dialog.addEventListener('close',()=>{if(!dialog.open)resetEstimate()});
 function wizard(expert){
   edit=expertDraft(expert);
   wizardView(expert?2:1);

@@ -6,6 +6,11 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
   const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   const report={frames:[],issues:[],width:innerWidth,height:innerHeight,scale:devicePixelRatio};
   function check(condition,description){if(!condition)throw Error(description)}
+  async function readyEstimate(description){
+    for(let i=0;i<100&&['idle','pending'].includes(vm.estimateStatus);i++)await wait(100);
+    check(vm.estimateStatus==='ready'&&vm.estimate?.fits&&dialog.querySelector('[data-action=start]')&&!dialog.querySelector('[data-action=start]').disabled,
+      description+' estimate: '+vm.estimateStatus+(vm.estimateError?' · '+vm.estimateError:''));
+  }
   async function frame(name){
     $('toast').hidden=true;
     await wait(340);
@@ -35,7 +40,7 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
       await act('demo');check(vm.state.training?.device==='cpu','Auto demo uses CPU');await show('02-demo');
       go('experts');await show('03-experts');
       await act('train-2');await show('04-data');
-      await act('next');await act('profile-balanced');check(dialog.querySelector('[data-action=device-auto]')?.getAttribute('aria-pressed')==='true','Profile Auto selected');await show('05-profile');
+      await act('next');await act('profile-balanced');check(dialog.querySelector('[data-action=device-auto]')?.getAttribute('aria-pressed')==='true','Profile Auto selected');await readyEstimate('Walkthrough training');await show('05-profile');
       await act('start');check(vm.project.experts[1].epochs===24,'Independent training');
       await show('06-trained');
       go('builder');window.canvasTest.action('auto');await show('07-graph');
@@ -108,6 +113,7 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
     for(const [name,kind] of [['Words','word'],['Letters','char']]){
       await act('add');$('expertName').value=name;await act('kind-'+kind);await act('next');await act('next');
       await act('device-'+(kind==='word'?'cpu':'auto'));
+      await readyEstimate('New '+kind+' training');
       await act('start');
       check(vm.state.training?.device==='cpu','CPU training result '+kind);
       check(vm.project.experts.at(-1)?.name===name,'Train '+name);
@@ -155,14 +161,16 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
     check(vm.project.graph.nodes.find(n=>n.kind==='aggregate').mode==='mixture','Undo variant change');
     check(await window.canvasTest.removeVariant('Mean'),'Remove variant');
     go('experts');await act('train-1');await act('next');await act('profile-custom');
-    $('cfg-epochs').value='1';$('cfg-checkpoint').value='1';await act('start');
+    $('cfg-epochs').value='1';$('cfg-epochs').dispatchEvent(new Event('input',{bubbles:true}));
+    $('cfg-checkpoint').value='1';$('cfg-checkpoint').dispatchEvent(new Event('input',{bubbles:true}));
+    await readyEstimate('Checkpoint training');await act('start');
     check(vm.state.checkpoints.length===1,'Project checkpoint');
     go('home');view.querySelector('details').open=true;await frame('checkpoints-ru');
     if(vm.trainingGpuAvailable){
       go('settings');await act('device-gpu');
       check(vm.trainingDevice==='gpu'&&localStorage.trainingDevice==='gpu','GPU preference persists');
       go('experts');await act('train-2');await act('next');await act('profile-fast');
-      await act('start');
+      await readyEstimate('GPU retraining');await act('start');
       const info=vm.state.training;
       check(info.device==='gpu'&&info.adapter&&info.bufferBytes>0,'Actual GPU training');
       check(vm.project.experts[1].epochs===25,'GPU expert epochs');
@@ -253,13 +261,13 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
     const layers=$('architectureLayers');layers.value='512, 256';layers.dispatchEvent(new Event('input',{bubbles:true}));
     $('architectureActivation').value='relu';$('architectureActivation').dispatchEvent(new Event('change',{bubbles:true}));
     await act('device-cpu');check($('architectureLayers')===layers&&layers.value==='512, 256','New signal architecture preserved');
-    for(let i=0;i<30&&vm.estimateStatus!=='ready';i++)await wait(100);
+    await readyEstimate('Larger architecture');
     check(vm.estimate?.fits&&vm.estimate.params>100000&&vm.estimate.architecture.layers.join(',')==='512,256','Larger architecture resource estimate fits');
     $('architectureEstimate').scrollIntoView({block:'end'});
     await frame('signal-profile');
     const capacityStart=dialog.querySelector('[data-action=start]').getBoundingClientRect();
     check(capacityStart.bottom<=innerHeight&&capacityStart.top>0,'New profile primary action visible');
-    await act('profile-fast');await act('start');
+    await act('profile-fast');await readyEstimate('Larger architecture training');await act('start');
     const newSignal=vm.project.experts.at(-1);
     check(newSignal.kind==='signal'&&newSignal.architecture?.layers.join(',')==='512,256'&&newSignal.architecture.activation==='relu'&&newSignal.inputs?.length>0,'Train new numeric expert at selected architecture');
     await act('add');$('expertName').value='Response';await act('kind-reply');await act('next');

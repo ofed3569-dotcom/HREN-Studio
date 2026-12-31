@@ -149,6 +149,7 @@ export class StudioViewModel {
   #trainingPreference;
   #flowTools;
   #estimateRevision = 0;
+  #estimateLane = null;
   estimate = null;
   estimateStatus = 'idle';
   estimateError = '';
@@ -239,6 +240,11 @@ export class StudioViewModel {
     const architecture = draft.architecture ?? expertArchitecture(draft);
     this.estimate = null;
     this.estimateError = '';
+    if (this.#pending) {
+      this.estimateStatus = 'error';
+      this.estimateError = this.busyMessage();
+      return null;
+    }
     if (!validateArchitecture(architecture)) {
       this.estimateStatus = 'invalid';
       return null;
@@ -250,24 +256,53 @@ export class StudioViewModel {
     };
     if (draft.id != null) payload.id = draft.id;
     if (draft.csv) payload.csv = structuredClone(draft.csv);
-    try {
-      const result = await this.#request('estimate', payload);
-      if (revision !== this.#estimateRevision) return null;
-      this.estimate = result;
-      this.estimateStatus = 'ready';
-      return result;
-    } catch (error) {
-      if (revision !== this.#estimateRevision) return null;
-      this.estimateStatus = 'error';
-      this.estimateError = error?.message || String(error);
+    // Session commands take an exclusive native lock. Wait for the previous
+    // estimate and skip queued drafts superseded before dispatch.
+    const previous = this.#estimateLane;
+    const dispatch = async () => {
+      if (previous) await previous;
+      for (let attempt=0; attempt<3; attempt++) {
+        if (revision !== this.#estimateRevision || this.#pending) return null;
+        try {
+          const result = await this.#request('estimate', payload);
+          if (revision !== this.#estimateRevision) return null;
+          this.estimate = result;
+          this.estimateStatus = 'ready';
+          return result;
+        } catch (error) {
+          if (revision !== this.#estimateRevision) return null;
+          const message = error?.message || String(error);
+          // A separate native validation request can briefly hold the lock.
+          // Only the genuine busy response is retryable, and only while current.
+          if (message === this.busyMessage() && attempt < 2) {
+            await new Promise(resolve => setTimeout(resolve, 80 * (attempt + 1)));
+            continue;
+          }
+          this.estimateStatus = 'error';
+          this.estimateError = message;
+          return null;
+        }
+      }
       return null;
+    };
+    const job = dispatch();
+    this.#estimateLane = job;
+    try {
+      return await job;
+    } finally {
+      if (this.#estimateLane === job) this.#estimateLane = null;
     }
   }
 
   async #exclusive(action) {
     if (this.#pending) throw new Error(this.busyMessage());
     this.#pending = true;
+    this.invalidateEstimate();
+    const lane = this.#estimateLane;
     try {
+      // Preserve the immediate dispatch of ordinary commands when no estimate
+      // is pending. Otherwise wait for the in-flight native lock to be released.
+      if (lane) await lane;
       return await action();
     } finally {
       this.#pending = false;
@@ -422,6 +457,8 @@ export class StudioViewModel {
 
   async validateGraph(graph) {
     try {
+      const lane = this.#estimateLane;
+      if (lane) await lane;
       await this.#request('validate', {graph});
       return null;
     } catch (error) {

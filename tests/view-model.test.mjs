@@ -514,14 +514,16 @@ test('architecture choice supports arbitrary widths and residual equal-layer con
   assert.equal(stored.layers[0],512);
 });
 
-test('resource estimates preserve requests and ignore stale results and errors',async()=>{
+test('resource estimates serialize requests, skip stale queued drafts and ignore stale results and errors',async()=>{
   const pending=[];
+  let active=0,maximum=0;
   const request=(cmd,payload)=>{
     if(cmd==='estimate'){
       let resolve,reject;
+      active++;maximum=Math.max(maximum,active);
       const promise=new Promise((yes,no)=>{resolve=yes;reject=no});
       pending.push({payload,resolve,reject});
-      return promise;
+      return promise.finally(()=>{active--});
     }
     return flowProject();
   };
@@ -535,14 +537,21 @@ test('resource estimates preserve requests and ignore stale results and errors',
   assert.equal(vm.estimateStatus,'pending');
   assert.deepEqual(pending[0].payload,{kind:'signal',source:'csv',csv:{name:'sensor.csv',rows:8},
     architecture:{family:'dense',activation:'tanh',layers:[32]},config:preset('balanced'),device:'cpu'});
-  draft.architecture={family:'dense',activation:'relu',layers:[512,256]};
+  draft.architecture={family:'dense',activation:'relu',layers:[128,64]};
   const second=vm.estimateExpert(draft);
+  draft.architecture={family:'dense',activation:'relu',layers:[512,256]};
+  const latest=vm.estimateExpert(draft);
+  assert.equal(pending.length,1);
+  assert.equal(active,1);
+  pending[0].reject(Error('obsolete error'));
+  assert.equal(await first,null);
+  assert.equal(await second,null);
+  assert.equal(pending.length,2);
   assert.deepEqual(pending[1].payload.architecture,draft.architecture);
   const report={architecture:draft.architecture,params:132000,fits:true};
   pending[1].resolve(report);
-  assert.deepEqual(await second,report);
-  pending[0].reject(Error('obsolete error'));
-  assert.equal(await first,null);
+  assert.deepEqual(await latest,report);
+  assert.equal(maximum,1);
   assert.equal(vm.estimateStatus,'ready');
   assert.deepEqual(vm.estimate,report);
   assert.equal(vm.estimateError,'');
@@ -568,6 +577,59 @@ test('resource estimates preserve requests and ignore stale results and errors',
   assert.deepEqual(pending[4].payload.architecture,{family:'dense',activation:'tanh',layers:[64]});
   pending[4].resolve({fits:false});
   assert.deepEqual(await existing,{fits:false});
+  assert.equal(maximum,1);
+});
+
+test('exclusive session command drains an in-flight estimate and cancels queued estimates',async()=>{
+  const first=deferred(),saving=deferred();
+  const calls=[];
+  const vm=new StudioViewModel(cmd=>{
+    calls.push(cmd);
+    if(cmd==='estimate')return first.promise;
+    if(cmd==='save')return saving.promise;
+    return flowProject();
+  },undefined,'auto',graphTools);
+  await vm.load('new',{});
+  const draft=expertDraft();
+  const estimating=vm.estimateExpert(draft);
+  draft.architecture.layers=[128,64];
+  const queued=vm.estimateExpert(draft);
+  const save=vm.save();
+  assert.deepEqual(calls,['new','estimate']);
+  assert.equal(await vm.estimateExpert(draft),null);
+  assert.deepEqual(calls,['new','estimate']);
+  first.resolve({fits:true});
+  assert.equal(await estimating,null);
+  assert.equal(await queued,null);
+  assert.deepEqual(calls,['new','estimate','save']);
+  assert.equal(await vm.estimateExpert(draft),null);
+  assert.deepEqual(calls,['new','estimate','save']);
+  saving.resolve(flowProject());
+  await save;
+  assert.deepEqual(await vm.estimateExpert(draft),{fits:true});
+  assert.deepEqual(calls,['new','estimate','save','estimate']);
+});
+
+test('genuine busy on an estimate retries a bounded number of times',async()=>{
+  let count=0;
+  const vm=new StudioViewModel(cmd=>{
+    if(cmd==='estimate'){
+      count++;
+      if(count===1)throw Error('busy');
+      if(count<=2)return {fits:true};
+      throw Error('busy');
+    }
+    return flowProject();
+  });
+  await vm.load('new',{});
+  const draft=expertDraft();
+  assert.deepEqual(await vm.estimateExpert(draft),{fits:true});
+  assert.equal(count,2);
+  assert.equal(vm.estimateStatus,'ready');
+  assert.equal(await vm.estimateExpert(draft),null);
+  assert.equal(count,5);
+  assert.equal(vm.estimateStatus,'error');
+  assert.equal(vm.estimateError,'busy');
 });
 
 test('resource estimate renders data and budget limits, errors and explicit suggestions',()=>{
