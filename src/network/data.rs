@@ -248,7 +248,8 @@ pub(super) fn schema(kind: &str, samples: &[Sample]) -> Result<Schema> {
                     same_fields(&outputs, &output_fields)?;
                 }
             } else {
-                validate_label(&sample.label)?;
+                // A numerical classifier exposes its class names as channels.
+                validate_field(&sample.label)?;
                 labels.insert(sample.label.clone());
                 ensure!(
                     labels.len() <= MAX_CLASS_LABELS,

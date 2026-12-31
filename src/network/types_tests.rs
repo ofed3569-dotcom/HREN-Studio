@@ -69,6 +69,11 @@ fn csv_signal_schema_and_json_validation() -> Result<()> {
     assert_eq!(Network::new("signal", &one, 1)?.labels, ["cooling"]);
     let categories = parse_training_csv("in:x,label\n-1,low\n1,high", "signal-classifier")?;
     assert!(Network::new("signal-classifier", &categories, 2)?.is_signal());
+    assert!(parse_training_csv("in:x,label\n-1,text\n1,high", "signal-classifier").is_err());
+    assert!(parse_training_csv("in:x,label\n-1, low\n1,high", "signal-classifier").is_err());
+    let mut invalid = Network::new("signal-classifier", &categories, 2)?;
+    invalid.labels[1] = "text".into();
+    assert!(invalid.validate().is_err());
     let replies = parse_training_csv(
         "text,response\r\n\"hello, friend\",\"Hello, friend.\"\r\n",
         "reply",

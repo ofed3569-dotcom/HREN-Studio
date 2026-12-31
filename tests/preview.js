@@ -212,8 +212,10 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
     await frame('network-result');
     go('builder');await wait(380);
     await frame('network-active');
-    appearance('ru','light');await wait(180);await frame('network-ru');
-    appearance('en','dark');await wait(180);
+    appearance('ru','light');go('builder');await wait(180);
+    check(view.textContent.includes('Раунды')&&view.textContent.includes('Проверить граф'),'Russian HREN flow controls');
+    await frame('network-ru');
+    appearance('en','dark');go('builder');await wait(180);
     const rounds=view.querySelector('[data-hb-rounds]');
     rounds.value='4';rounds.dispatchEvent(new Event('change',{bubbles:true}));
     check(vm.project.graph.rounds===4,'Change recurrence rounds');

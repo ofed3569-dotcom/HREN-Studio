@@ -446,7 +446,7 @@ impl Network {
             "Model has an invalid output count"
         );
         for label in &self.labels {
-            if self.is_regression() {
+            if self.is_signal() {
                 data::validate_field(label)?;
             } else {
                 validate_label(label)?;
