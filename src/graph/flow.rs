@@ -18,7 +18,10 @@ use std::{
 const MAX_CHANNELS: usize = 256;
 const MAX_TEXT: usize = 16384;
 const REPLY_TOKENS: usize = 64;
-const MAX_WORK: u64 = 200_000_000;
+// Account for the actual selected architecture and response limit. Large
+// networks remain bounded, while one maximum-size expert can execute a full
+// 64-token response instead of being rejected by the former small-model cap.
+const MAX_WORK: u64 = 4_000_000_000;
 const MAX_TRACE_BYTES: usize = 8 * 1024 * 1024;
 const TRACE_TEXT_BYTES: usize = 1024;
 
@@ -303,6 +306,7 @@ struct Plan<'a> {
     memories: BTreeMap<u32, u32>,
     output: u32,
     rounds: u8,
+    reply_tokens: usize,
     work: u64,
 }
 
@@ -329,6 +333,7 @@ impl<'a> Plan<'a> {
         graph.check_draft(experts)?;
         ensure!(!graph.uses_gate(), "flow_mixture");
         let rounds = graph.rounds.unwrap_or(1);
+        let reply_tokens = graph.reply_tokens.map(usize::from).unwrap_or(REPLY_TOKENS);
         let terminal = |kind: &str| -> Result<u32> {
             let nodes = graph
                 .nodes
@@ -359,7 +364,7 @@ impl<'a> Plan<'a> {
             .values()
             .map(|model| {
                 let evaluations = if model.is_reply() {
-                    REPLY_TOKENS as u64
+                    reply_tokens as u64
                 } else {
                     1
                 };
@@ -508,6 +513,7 @@ impl<'a> Plan<'a> {
             memories,
             output,
             rounds,
+            reply_tokens,
             work,
         })
     }
@@ -616,7 +622,7 @@ pub(super) fn run(graph: &Graph, experts: &[Expert], text: &str) -> Result<Predi
                             active.insert(node.id);
                             if model.is_reply() {
                                 let reply = model
-                                    .generate(signal.require_text()?, REPLY_TOKENS)
+                                    .generate(signal.require_text()?, plan.reply_tokens)
                                     .context("no_result")?;
                                 ensure!(reply.len() <= MAX_TEXT, "flow_limit");
                                 Frame {
@@ -766,6 +772,7 @@ mod tests {
                 .map(|&(from, to)| Edge { from, to, port: 0 })
                 .collect(),
             rounds,
+            reply_tokens: None,
         }
     }
 

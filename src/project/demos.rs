@@ -101,6 +101,7 @@ fn network(ru: bool) -> Result<Project> {
     // The assessment consumes independent heat/budget estimates and cooling.
     p.graph = Graph {
         rounds: Some(6),
+        reply_tokens: None,
         nodes: vec![
             node(1, "input", 0., 160., None),
             node(2, "expert", 210., 25., Some(1)),
@@ -150,6 +151,7 @@ fn text_flow(ru: bool) -> Result<Project> {
     )?;
     p.graph = Graph {
         rounds: Some(1),
+        reply_tokens: None,
         nodes: vec![
             node(1, "input", 0., 130., None),
             node(2, "expert", 250., 130., Some(1)),

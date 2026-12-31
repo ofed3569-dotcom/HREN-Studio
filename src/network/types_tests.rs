@@ -91,10 +91,10 @@ fn regression_gradient_matches_independent_finite_difference() -> Result<()> {
     let width = model.width();
     let input = vec![(0, 0.31), (1, -0.47)];
     let targets = vec![0.12, -0.23];
-    let forward = model.forward(&layout, &input);
+    let forward = model.forward(&layout, &input)?;
     let (loss, deltas) = model.loss_deltas(&data::Target::Values(targets.clone()), &forward);
     let mut gradient = vec![0.0; layout.params];
-    model.accumulate_logits_gradient(&layout, &input, &forward, &deltas, &mut gradient);
+    model.accumulate_logits_gradient(&layout, &input, &forward, &deltas, &mut gradient)?;
     // Independent f64 reference for the two bounded real outputs.
     let evaluate = |weights: &[f64]| -> f64 {
         let hidden: Vec<_> = (0..width)
@@ -244,5 +244,275 @@ fn old_serialized_shape_keeps_implicit_default_width() -> Result<()> {
             .validate()
             .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn architecture_estimates_and_checked_bounds() -> Result<()> {
+    let rows = regression_data();
+    let architecture = Architecture {
+        family: Family::Dense,
+        activation: Activation::Relu,
+        layers: vec![512, 256],
+    };
+    let estimate = Network::estimate("signal", &rows, &architecture)?;
+    assert_eq!(estimate.layer_sizes, [2, 512, 256, 2]);
+    assert_eq!(estimate.activation_units, 768);
+    assert_eq!(estimate.rows, rows.len());
+    assert_eq!(
+        estimate.params,
+        2 * 512 + 512 + 512 * 256 + 256 + 256 * 2 + 2
+    );
+    assert_eq!(estimate, architecture.estimate_for(2, 2, rows.len())?);
+    let model = Network::new_architecture("signal", &rows, 4, architecture.clone())?;
+    assert_eq!(model.architecture(), architecture);
+    assert_eq!(model.estimate_model()?.params, model.params());
+    assert_eq!(model.estimate_model()?.rows, 0);
+    assert_eq!(model.bytes(), model.params() * 12);
+    let arbitrary = Network::new_sized("signal", &rows, 5, 513)?;
+    assert_eq!(arbitrary.width(), 513);
+    for (family, layers) in [
+        (Family::Dense, vec![]),
+        (Family::Dense, vec![0]),
+        (Family::Dense, vec![MAX_WIDTH + 1]),
+        (Family::Dense, vec![1; MAX_LAYERS + 1]),
+        (Family::Dense, vec![MAX_WIDTH, MAX_WIDTH]),
+        (Family::Residual, vec![32]),
+        (Family::Residual, vec![16, 32]),
+    ] {
+        let invalid = Architecture {
+            family,
+            activation: Activation::Tanh,
+            layers,
+        };
+        assert!(Network::estimate("signal", &rows, &invalid).is_err());
+    }
+    let oversized = json!({"family":"dense","activation":"tanh","layers":vec![1; MAX_LAYERS+1]});
+    assert!(serde_json::from_value::<Architecture>(oversized).is_err());
+    Ok(())
+}
+
+fn reference_deep_loss(
+    weights: &[f64],
+    input: &[f64],
+    expected: &[f64],
+    architecture: &Architecture,
+) -> f64 {
+    // Independent scalar f64 evaluation, including the identity branch.
+    let mut previous = input.to_vec();
+    let mut offset = 0;
+    for (index, width) in architecture
+        .layers
+        .iter()
+        .copied()
+        .chain(std::iter::once(expected.len()))
+        .enumerate()
+    {
+        let input_width = previous.len();
+        let bias = offset + input_width * width;
+        let hidden = index < architecture.layers.len();
+        let mut output = Vec::new();
+        for j in 0..width {
+            let z = weights[bias + j]
+                + previous
+                    .iter()
+                    .enumerate()
+                    .map(|(i, x)| {
+                        let weight = if index == 0 {
+                            offset + i * width + j
+                        } else {
+                            offset + j * input_width + i
+                        };
+                        x * weights[weight]
+                    })
+                    .sum::<f64>();
+            let mut a = if !hidden {
+                z.tanh()
+            } else {
+                match architecture.activation {
+                    Activation::Tanh => z.tanh(),
+                    Activation::Relu => z.max(0.0),
+                    Activation::LeakyRelu => {
+                        if z > 0.0 {
+                            z
+                        } else {
+                            0.01 * z
+                        }
+                    }
+                }
+            };
+            if hidden && index > 0 && architecture.family == Family::Residual {
+                a += previous[j];
+            }
+            output.push(a);
+        }
+        offset = bias + width;
+        previous = output;
+    }
+    previous
+        .iter()
+        .zip(expected)
+        .map(|(a, b)| (a - b).powi(2))
+        .sum::<f64>()
+        / expected.len() as f64
+}
+
+#[test]
+fn deep_and_residual_gradient_match_all_parameter_finite_differences() -> Result<()> {
+    let rows = regression_data();
+    let input = vec![(0, 0.31f32), (1, -0.47f32)];
+    let dense = input.iter().map(|(_, x)| f64::from(*x)).collect::<Vec<_>>();
+    let targets = vec![0.12f32, -0.23];
+    let expected = targets.iter().copied().map(f64::from).collect::<Vec<_>>();
+    for architecture in [
+        Architecture {
+            family: Family::Dense,
+            activation: Activation::Tanh,
+            layers: vec![3, 5, 4],
+        },
+        Architecture {
+            family: Family::Dense,
+            activation: Activation::Relu,
+            layers: vec![5, 3],
+        },
+        Architecture {
+            family: Family::Residual,
+            activation: Activation::LeakyRelu,
+            layers: vec![4, 4, 4],
+        },
+    ] {
+        let mut model = Network::new_architecture("signal", &rows, 21, architecture.clone())?;
+        let layout = model.layout()?;
+        for (i, w) in model.weights.iter_mut().enumerate() {
+            *w = ((i % 7) as f32 - 3.0) * 0.07;
+        }
+        for layer in &layout.layers[..layout.layers.len() - 1] {
+            for h in 0..layer.output {
+                model.weights[layer.bias + h] = if h % 2 == 0 { 0.17 } else { -0.21 };
+            }
+        }
+        let forward = model.forward(&layout, &input)?;
+        let (loss, deltas) = model.loss_deltas(&data::Target::Values(targets.clone()), &forward);
+        let mut grad = vec![0.0; layout.params];
+        model.accumulate_logits_gradient(&layout, &input, &forward, &deltas, &mut grad)?;
+        let mut weights = model
+            .weights
+            .iter()
+            .copied()
+            .map(f64::from)
+            .collect::<Vec<_>>();
+        assert!(
+            (f64::from(loss) - reference_deep_loss(&weights, &dense, &expected, &architecture))
+                .abs()
+                < 2e-6
+        );
+        let eps = 1e-5;
+        for index in 0..weights.len() {
+            weights[index] += eps;
+            let plus = reference_deep_loss(&weights, &dense, &expected, &architecture);
+            weights[index] -= 2.0 * eps;
+            let minus = reference_deep_loss(&weights, &dense, &expected, &architecture);
+            weights[index] += eps;
+            let numerical = (plus - minus) / (2.0 * eps);
+            assert!(
+                (f64::from(grad[index]) - numerical).abs() < 3e-5,
+                "{architecture:?} parameter {index}: {} vs {numerical}",
+                grad[index]
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn large_packed_model_roundtrip_and_malformed_encoding() -> Result<()> {
+    let rows = parse_csv("text,label\nalpha,A\nbeta,B")?;
+    let model = Network::new_sized("hybrid", &rows, 8, 512)?;
+    let estimate = model.estimate_model()?;
+    assert!(estimate.params > super::architecture::LEGACY_PARAMS);
+    let value = serde_json::to_value(&model)?;
+    assert_eq!(value["version"], 2);
+    assert!(value.get("width").is_none());
+    assert_eq!(
+        value["architecture"],
+        json!({"family":"dense","activation":"tanh","layers":[512]})
+    );
+    for key in ["weights", "first_moment", "second_moment"] {
+        assert!(value[key].as_str().unwrap().starts_with("f32le:"));
+    }
+    let restored: Network = serde_json::from_value(value.clone())?;
+    restored.validate()?;
+    assert_eq!(restored.predict("alpha")?, model.predict("alpha")?);
+    assert!(
+        restored
+            .weights
+            .iter()
+            .zip(&model.weights)
+            .all(|(a, b)| a.to_bits() == b.to_bits())
+    );
+    assert!(serde_json::to_vec(&model)?.len() <= estimate.storage_bound);
+    for malformed in ["f32le:AAAA", "f32le:AADAfw==", "bad"] {
+        let mut changed = value.clone();
+        changed["weights"] = json!(malformed);
+        assert!(serde_json::from_value::<Network>(changed).is_err());
+    }
+    let mut conflicting = value;
+    conflicting["width"] = json!(512);
+    assert!(
+        serde_json::from_value::<Network>(conflicting)?
+            .validate()
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn deep_training_is_reproducible_and_cancellation_rolls_back() -> Result<()> {
+    use std::cell::{Cell, RefCell};
+    let rows = regression_data();
+    let architecture = Architecture {
+        family: Family::Residual,
+        activation: Activation::LeakyRelu,
+        layers: vec![8, 8, 8],
+    };
+    let mut a = Network::new_architecture("signal", &rows, 31, architecture.clone())?;
+    let mut b = Network::new_architecture("signal", &rows, 31, architecture)?;
+    let cfg = cfg();
+    let before = serde_json::to_vec(&a)?;
+    let cancelled = Cell::new(false);
+    let error = a
+        .train_epoch_with_progress(
+            &rows,
+            &cfg,
+            &Trainer::default(),
+            &|| cancelled.get(),
+            &|_, _, _| cancelled.set(true),
+        )
+        .unwrap_err();
+    assert_eq!(error.to_string(), "cancelled");
+    assert_eq!(serde_json::to_vec(&a)?, before);
+    let observed = RefCell::new(Vec::new());
+    let first = a.train_epoch_with_progress(
+        &rows,
+        &cfg,
+        &Trainer::default(),
+        &|| false,
+        &|done, total, loss| observed.borrow_mut().push((done, total, loss)),
+    )?;
+    assert_eq!(
+        observed.borrow().last().copied(),
+        Some((rows.len(), rows.len(), first))
+    );
+    b.train_epoch(&rows, &cfg)?;
+    for _ in 1..20 {
+        a.train_epoch(&rows, &cfg)?;
+        b.train_epoch(&rows, &cfg)?;
+    }
+    assert!(a.loss.unwrap() < first);
+    assert_eq!(serde_json::to_vec(&a)?, serde_json::to_vec(&b)?);
+    let mut restored: Network = serde_json::from_str(&serde_json::to_string(&a)?)?;
+    restored.train_epoch(&rows, &cfg)?;
+    a.train_epoch(&rows, &cfg)?;
+    assert_eq!(serde_json::to_vec(&a)?, serde_json::to_vec(&restored)?);
     Ok(())
 }

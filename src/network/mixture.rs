@@ -3,11 +3,13 @@
 
 //! Joint training of a dense mixture with an input-conditioned neural gate.
 
+#[cfg(test)]
+use super::BINS;
 use super::{
-    BINS, Config, Forward, HIDDEN, Layout, MAX_LABELS, MAX_TEXT, MAX_TOTAL_EPOCHS, Network, Sample,
+    Config, Forward, HIDDEN, Layout, MAX_LABELS, MAX_TEXT, MAX_TOTAL_EPOCHS, Network, Sample,
     features, input_size, random, validate_dataset,
 };
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 
 const MAX_EXPERTS: usize = 8;
 const MAX_EPOCHS: usize = 32;
@@ -43,11 +45,9 @@ fn validate_experts(experts: &[&Network]) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy)]
 struct Shape {
     slot: usize,
-    classes: usize,
-    width: usize,
+    layout: Layout,
 }
 
 impl Shape {
@@ -58,23 +58,28 @@ impl Shape {
             .ok_or_else(|| anyhow::anyhow!("Invalid mixture feature kind"))?;
         Ok(Self {
             slot,
-            classes: model.labels.len(),
-            width: model.width(),
+            layout: model.layout()?,
         })
     }
 
-    fn layout(self) -> Layout {
-        let input = if self.slot == GATE_SLOT {
-            2 * BINS
-        } else {
-            BINS
-        };
-        Layout::sized(input, self.classes, self.width)
+    fn layout(&self) -> Layout {
+        self.layout.clone()
     }
 
-    // Approximate scalar work of a forward pass and backpropagation.
-    fn sample_work(self, input_len: usize) -> u64 {
-        self.width as u64 * (2 * input_len as u64 + 3 * self.classes as u64 + 4)
+    // Approximate scalar work of forward projection and backpropagation.
+    fn sample_work(&self, input_len: usize) -> u64 {
+        let first = &self.layout.layers[0];
+        let mut work = first.output as u64 * (2 * input_len as u64 + 4);
+        for layer in &self.layout.layers[1..] {
+            work += 3 * layer.input as u64 * layer.output as u64;
+            if layer.activation.is_some() {
+                work += 4 * layer.output as u64;
+            }
+            if layer.residual {
+                work += 2 * layer.output as u64;
+            }
+        }
+        work
     }
 }
 
@@ -87,7 +92,7 @@ fn prepare(
     samples: &[Sample],
     labels: &[String],
     shapes: &[Shape],
-    gate: Shape,
+    gate: &Shape,
     epochs: usize,
     stop: &impl Fn() -> bool,
 ) -> Result<Vec<PreparedSample>> {
@@ -113,11 +118,18 @@ fn prepare(
     // Adam updates all parameters. Estimate their work in addition to the sparse passes.
     let params: usize = shapes
         .iter()
-        .map(|shape| shape.layout().params)
+        .map(|shape| shape.layout.params)
         .sum::<usize>()
-        + gate.layout().params;
+        + gate.layout.params;
     let mut work = (samples.len().div_ceil(BATCH) as u64) * (params as u64) * 8;
-    let mut prepared = Vec::with_capacity(samples.len());
+    ensure!(
+        work * epochs as u64 <= MAX_WORK,
+        "Mixture training exceeds the CPU work limit"
+    );
+    let mut prepared = Vec::new();
+    prepared
+        .try_reserve_exact(samples.len())
+        .context("memory")?;
     for sample in samples {
         check_cancel(stop)?;
         let inputs = std::array::from_fn(|slot| {
@@ -241,25 +253,39 @@ pub(crate) fn train_with(
         gate_labels(experts.len()),
         SEED,
         input_size("hybrid")?,
-    );
+    )?;
     let gate_shape = Shape::new(&gate)?;
     let shapes: Vec<Shape> = experts.iter().map(Shape::new).collect::<Result<_>>()?;
     let prepared = prepare(
         samples,
         &experts[0].labels,
         &shapes,
-        gate_shape,
+        &gate_shape,
         epochs,
         &stop,
     )?;
     let layouts: Vec<Layout> = shapes.iter().map(|shape| shape.layout()).collect();
     let gate_layout = gate_shape.layout();
-    let mut candidates = experts.to_vec();
+    #[cfg(windows)]
+    let gpu_rows = if let Some(gpu) = &trainer.gpu {
+        let mut limit = gpu.max_rows(&gate)?;
+        for model in experts.iter() {
+            limit = limit.min(gpu.max_rows(model)?);
+        }
+        ensure!(limit > 0, "gpu_memory");
+        limit
+    } else {
+        BATCH
+    };
+    let mut candidates = experts
+        .iter()
+        .map(Network::try_clone_model)
+        .collect::<Result<Vec<_>>>()?;
     let mut gradients: Vec<Vec<f32>> = layouts
         .iter()
-        .map(|layout| vec![0.0; layout.params])
-        .collect();
-    let mut gate_gradient = vec![0.0; gate_layout.params];
+        .map(|layout| super::zeros(layout.params))
+        .collect::<Result<_>>()?;
+    let mut gate_gradient = super::zeros(gate_layout.params)?;
     let mut order: Vec<usize> = (0..prepared.len()).collect();
     let mut forwards = Vec::with_capacity(experts.len());
     let config = Config {
@@ -288,42 +314,51 @@ pub(crate) fn train_with(
             gradients.iter_mut().for_each(|gradient| gradient.fill(0.0));
             #[cfg(windows)]
             if let Some(gpu) = &trainer.gpu {
-                check_cancel(&stop)?;
-                let rows = |slot: usize| {
-                    group
-                        .iter()
-                        .map(|&index| prepared[index].inputs[slot].as_slice())
-                        .collect::<Vec<_>>()
-                };
-                let gp = gpu.forward(&gate, &rows(GATE_SLOT))?;
-                let passes = candidates
-                    .iter()
-                    .zip(&shapes)
-                    .map(|(model, shape)| gpu.forward(model, &rows(shape.slot)))
-                    .collect::<Result<Vec<_>>>()?;
-                let mut gd = Vec::with_capacity(group.len());
-                let mut ed = vec![Vec::with_capacity(group.len()); passes.len()];
-                for (j, &index) in group.iter().enumerate() {
-                    let target = prepared[index].target;
-                    forwards.clear();
-                    forwards.extend(passes.iter().map(|pass| pass.output[j]));
-                    let (sample_loss, responsibilities) =
-                        objective(&gp.output[j], &forwards, target);
-                    ensure!(sample_loss.is_finite(), "gpu_failed");
-                    loss += sample_loss.max(0.0);
-                    gd.push(gate_deltas(
-                        &gp.output[j],
-                        &responsibilities[..passes.len()],
-                    ));
-                    for (i, f) in forwards.iter().enumerate() {
-                        expert_losses[i] -= log_probability(f, target);
-                        ed[i].push(expert_deltas(f, target, responsibilities[i]));
+                // All passes within an optimizer group use the same weights.
+                // A large architecture may require smaller physical GPU chunks.
+                for chunk in group.chunks(gpu_rows) {
+                    check_cancel(&stop)?;
+                    let rows = |slot: usize| {
+                        chunk
+                            .iter()
+                            .map(|&index| prepared[index].inputs[slot].as_slice())
+                            .collect::<Vec<_>>()
+                    };
+                    let gp = gpu.forward(&gate, &rows(GATE_SLOT))?;
+                    let mut passes = Vec::with_capacity(candidates.len());
+                    for (model, shape) in candidates.iter().zip(&shapes) {
+                        check_cancel(&stop)?;
+                        passes.push(gpu.forward(model, &rows(shape.slot))?);
                     }
-                }
-                check_cancel(&stop)?;
-                gpu.backward(gp, &gd, &mut gate_gradient)?;
-                for ((pass, deltas), gradient) in passes.into_iter().zip(&ed).zip(&mut gradients) {
-                    gpu.backward(pass, deltas, gradient)?;
+                    let mut gd = Vec::with_capacity(chunk.len());
+                    let mut ed = vec![Vec::with_capacity(chunk.len()); passes.len()];
+                    for (j, &index) in chunk.iter().enumerate() {
+                        check_cancel(&stop)?;
+                        let target = prepared[index].target;
+                        forwards.clear();
+                        // GPU Forward values carry scores and no CPU layer states.
+                        forwards.extend(passes.iter().map(|pass| pass.output[j].clone()));
+                        let (sample_loss, responsibilities) =
+                            objective(&gp.output[j], &forwards, target);
+                        ensure!(sample_loss.is_finite(), "gpu_failed");
+                        loss += sample_loss.max(0.0);
+                        gd.push(gate_deltas(
+                            &gp.output[j],
+                            &responsibilities[..passes.len()],
+                        ));
+                        for (i, f) in forwards.iter().enumerate() {
+                            expert_losses[i] -= log_probability(f, target);
+                            ed[i].push(expert_deltas(f, target, responsibilities[i]));
+                        }
+                    }
+                    check_cancel(&stop)?;
+                    gpu.backward(gp, &gd, &mut gate_gradient)?;
+                    for ((pass, deltas), gradient) in
+                        passes.into_iter().zip(&ed).zip(&mut gradients)
+                    {
+                        check_cancel(&stop)?;
+                        gpu.backward(pass, deltas, gradient)?;
+                    }
                 }
             }
 
@@ -332,10 +367,10 @@ pub(crate) fn train_with(
                     check_cancel(&stop)?;
                     let sample = &prepared[index];
                     let gate_input = &sample.inputs[GATE_SLOT];
-                    let gate_forward = gate.forward(&gate_layout, gate_input);
+                    let gate_forward = gate.forward(&gate_layout, gate_input)?;
                     forwards.clear();
                     for (i, model) in candidates.iter().enumerate() {
-                        forwards.push(model.forward(&layouts[i], &sample.inputs[shapes[i].slot]));
+                        forwards.push(model.forward(&layouts[i], &sample.inputs[shapes[i].slot])?);
                     }
                     let (sample_loss, responsibilities) =
                         objective(&gate_forward, &forwards, sample.target);
@@ -348,7 +383,7 @@ pub(crate) fn train_with(
                         &gate_forward,
                         &deltas,
                         &mut gate_gradient,
-                    );
+                    )?;
                     for (i, model) in candidates.iter().enumerate() {
                         let forward = &forwards[i];
                         expert_losses[i] -= log_probability(forward, sample.target);
@@ -359,7 +394,7 @@ pub(crate) fn train_with(
                             forward,
                             &deltas,
                             &mut gradients[i],
-                        );
+                        )?;
                     }
                 }
             }
@@ -381,7 +416,9 @@ pub(crate) fn train_with(
         progress(epoch, mean);
     }
     check_cancel(&stop)?;
-    experts.clone_from_slice(&candidates);
+    for (expert, candidate) in experts.iter_mut().zip(candidates) {
+        *expert = candidate;
+    }
     Ok(gate)
 }
 
@@ -391,7 +428,7 @@ pub fn predict(gate: &Network, experts: &[&Network], text: &str) -> Result<(Vec<
     gate.validate()?;
     ensure!(
         gate.kind == "hybrid"
-            && gate.width() == HIDDEN
+            && gate.architecture() == super::Architecture::dense_tanh(HIDDEN)
             && gate.labels == gate_labels(experts.len())
             && gate.epochs > 0,
         "Invalid mixture gate"
@@ -452,7 +489,7 @@ mod tests {
         let mut probabilities = [0.0; MAX_LABELS];
         let (max_score, log_sum) = softmax(scores, &mut probabilities[..scores.len()]);
         Forward {
-            hidden: [0.0; super::super::MAX_WIDTH],
+            states: vec![],
             scores: logits,
             probabilities,
             max_score,
@@ -545,7 +582,7 @@ mod tests {
     fn joint_parameter_gradients_match_finite_differences_in_all_models() {
         let samples = dataset();
         let mut models = vec![
-            Network::initialize("hybrid", gate_labels(2), 9, 2 * BINS),
+            Network::initialize("hybrid", gate_labels(2), 9, 2 * BINS).unwrap(),
             Network::new("word", &samples, 11).unwrap(),
             Network::new("char", &samples, 12).unwrap(),
         ];
@@ -560,7 +597,7 @@ mod tests {
         let forwards: Vec<_> = models
             .iter()
             .enumerate()
-            .map(|(i, model)| model.forward(&layouts[i], &inputs[i]))
+            .map(|(i, model)| model.forward(&layouts[i], &inputs[i]).unwrap())
             .collect();
         let (loss, responsibilities) = objective(&forwards[0], &forwards[1..], 0);
         assert!((loss - reference_model_loss(&models, &inputs, 0)).abs() < 1e-6);
@@ -572,13 +609,15 @@ mod tests {
             } else {
                 expert_deltas(&forwards[i], 0, responsibilities[i - 1])
             };
-            models[i].accumulate_logits_gradient(
-                layout,
-                &inputs[i],
-                &forwards[i],
-                &deltas,
-                &mut gradient,
-            );
+            models[i]
+                .accumulate_logits_gradient(
+                    layout,
+                    &inputs[i],
+                    &forwards[i],
+                    &deltas,
+                    &mut gradient,
+                )
+                .unwrap();
             let indices = [
                 inputs[i][0].0 * HIDDEN + 3,
                 layout.hidden_bias + 3,

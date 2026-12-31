@@ -756,6 +756,172 @@ fn independently_imported_csv_experts_exchange_actual_named_values() -> Result<(
     Ok(())
 }
 
+fn adaptive_architecture_workflow(device: &str) -> Result<(f64, f64, usize)> {
+    let dir = Temp::new();
+    let studio = Studio::new(&dir.0)?;
+    let call = |command: &str, args: Value| studio.request(command, &args, &dir);
+    call("new", json!({"name":"Adaptive architectures"}))?;
+    let file = dir.choose("csv", false).unwrap();
+    fs::write(
+        &file,
+        "in:x,in:y,out:z\n-1,-1,-0.6\n-1,0,-0.4\n0,-1,-0.2\n0,0,0\n0,1,0.2\n1,0,0.4\n1,1,0.6\n0.5,-0.5,0.1\n",
+    )?;
+    call("csv", json!({"kind":"signal"}))?;
+    let architecture = json!({"family":"dense","activation":"tanh","layers":[512,512]});
+    let cfg =
+        json!({"epochs":3,"rate":0.01,"batch":4,"accumulation":1,"optimizer":"sgd","checkpoint":0});
+    let request = json!({"graph":blank(),"name":"Wide dense","kind":"signal","source":"csv",
+        "architecture":architecture,"config":cfg,"device":device});
+    let before = call("state", Value::Null)?;
+    let estimate = call("estimate", request.clone())?;
+    let params = (2 + 1) * 512 + (512 + 1) * 512 + (512 + 1);
+    assert_eq!(estimate["params"], params);
+    assert_eq!(estimate["modelBytes"], 12 * params);
+    assert_eq!(estimate["work"], params * 8);
+    assert_eq!(estimate["architecture"], architecture);
+    assert_eq!(estimate["fits"], true);
+    assert!(estimate["suggested"].is_object());
+    assert_eq!(call("state", Value::Null)?["project"], before["project"]);
+    let mut invalid = request.clone();
+    invalid["architecture"] = json!({"family":"residual","activation":"relu","layers":[512,256]});
+    assert!(call("estimate", invalid.clone()).is_err());
+    assert!(call("add", invalid).is_err());
+    let mut too_large = request.clone();
+    too_large["architecture"]["layers"] = json!([32768, 32768]);
+    assert!(call("add", too_large).is_err());
+    assert_eq!(call("state", Value::Null)?["project"], before["project"]);
+    let first = call("add", request)?;
+    assert_eq!(first["project"]["experts"][0]["architecture"], architecture);
+    assert_eq!(first["project"]["experts"][0]["params"], params);
+    assert_eq!(first["project"]["experts"][0]["epochs"], 3);
+    assert_eq!(first["training"]["device"], device);
+    assert!(
+        first["project"]["experts"][0]["loss"]
+            .as_f64()
+            .unwrap()
+            .is_finite()
+    );
+    call("export", json!({"id":1}))?;
+    let exported = fs::read(dir.choose("expert", false).unwrap())?;
+    let model: Value = serde_json::from_slice(&exported)?;
+    assert!(model["weights"].as_str().unwrap().starts_with("f32le:"));
+
+    fs::write(
+        &file,
+        "in:z,out:risk\n-1,-0.7\n-0.6,-0.42\n0,0\n0.6,0.42\n1,0.7\n",
+    )?;
+    call("csv", json!({"kind":"signal"}))?;
+    let residual = json!({"family":"residual","activation":"leaky_relu","layers":[384,384]});
+    let other = call(
+        "add",
+        json!({"graph":blank(),"name":"Wide residual","kind":"signal","source":"csv",
+        "architecture":residual,"config":cfg,"device":device}),
+    )?;
+    assert_eq!(other["project"]["experts"][1]["architecture"], residual);
+    assert_eq!(other["training"]["device"], device);
+    call("export", json!({"id":1}))?;
+    assert_eq!(exported, fs::read(dir.choose("expert", false).unwrap())?);
+    let graph = json!({"nodes":[
+        {"id":1,"kind":"input","x":0,"y":0},
+        {"id":2,"kind":"expert","expert":1,"x":200,"y":0},
+        {"id":3,"kind":"expert","expert":2,"x":400,"y":0},
+        {"id":4,"kind":"output","x":600,"y":0}
+    ],"edges":[{"from":1,"to":2},{"from":2,"to":3},{"from":3,"to":4}],"rounds":1});
+    let query = json!({"x":0.5,"y":0.4}).to_string();
+    let result = call("predict", json!({"graph":graph,"text":query}))?;
+    let trace = result["result"]["trace"].as_array().unwrap();
+    let z = trace.iter().find(|step| step["expert"] == 1).unwrap()["values"]["z"]
+        .as_f64()
+        .unwrap();
+    let risk = result["result"]["values"]["risk"].as_f64().unwrap();
+    assert!(z.is_finite() && risk.is_finite());
+    let isolated = call(
+        "predict",
+        json!({"single":2,"text":json!({"z":z}).to_string()}),
+    )?;
+    assert!((risk - isolated["result"]["values"]["risk"].as_f64().unwrap()).abs() < 1e-6);
+    let unchanged = call("state", Value::Null)?;
+    let changed = call(
+        "train",
+        json!({"graph":graph,"id":1,"source":"current","architecture":residual,
+        "config":cfg,"device":device}),
+    )
+    .unwrap_err();
+    assert_eq!(changed.to_string(), "architecture_fixed");
+    assert_eq!(call("state", Value::Null)?["project"], unchanged["project"]);
+    call("save", json!({"graph":graph}))?;
+    let reopened = Studio::new(&dir.0)?;
+    let loaded = reopened.request("open", &json!({}), &dir)?;
+    assert_eq!(
+        loaded["project"]["experts"][0]["architecture"],
+        architecture
+    );
+    assert_eq!(loaded["project"]["experts"][1]["architecture"], residual);
+    let repeat = reopened.request("predict", &json!({"graph":graph,"text":query}), &dir)?;
+    assert_eq!(repeat["result"]["values"], result["result"]["values"]);
+    eprintln!(
+        "adaptive {device}: dense params={params}, dense training ms={}, residual training ms={}, z={z}, risk={risk}",
+        first["training"]["elapsed"].as_f64().unwrap() * 1000.,
+        other["training"]["elapsed"].as_f64().unwrap() * 1000.
+    );
+    Ok((z, risk, params))
+}
+
+#[test]
+fn selected_large_architectures_train_save_and_compose() -> Result<()> {
+    adaptive_architecture_workflow("cpu")?;
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires physical DirectCompute hardware"]
+fn hardware_adaptive_architectures_train_and_compose() -> Result<()> {
+    let cpu = adaptive_architecture_workflow("cpu")?;
+    let gpu = adaptive_architecture_workflow("gpu")?;
+    assert_eq!(cpu.2, gpu.2);
+    assert!(
+        (cpu.0 - gpu.0).abs() < 2e-4 && (cpu.1 - gpu.1).abs() < 2e-4,
+        "CPU {cpu:?}, GPU {gpu:?}"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "set HREN_LEGACY_PROJECT to a project saved by Studio 0.2.0"]
+fn reopen_legacy_release_project_without_changing_weights() -> Result<()> {
+    let path = PathBuf::from(std::env::var_os("HREN_LEGACY_PROJECT").expect("legacy project path"));
+    let old: Value = serde_json::from_reader(fs::File::open(&path)?)?;
+    let project = Project::load(&path)?;
+    assert_eq!(
+        project.experts.len(),
+        old["experts"].as_array().unwrap().len()
+    );
+    for (expert, saved) in project
+        .experts
+        .iter()
+        .zip(old["experts"].as_array().unwrap())
+    {
+        assert_eq!(serde_json::to_value(&expert.model)?, saved["model"]);
+    }
+    let result = project.graph.run_with(
+        &project.experts,
+        "Where is my delivery?",
+        project.mixture.as_ref(),
+    )?;
+    let dir = Temp::new();
+    let saved = dir.0.join("converted.hren");
+    project.save(&saved)?;
+    let loaded = Project::load(&saved)?;
+    let again = loaded.graph.run_with(
+        &loaded.experts,
+        "Where is my delivery?",
+        loaded.mixture.as_ref(),
+    )?;
+    assert_eq!(result.probabilities, again.probabilities);
+    Ok(())
+}
+
 #[test]
 fn independently_trained_text_experts_pass_generated_text_to_next_node() -> Result<()> {
     let dir = Temp::new();
@@ -775,6 +941,12 @@ fn independently_trained_text_experts_pass_generated_text_to_next_node() -> Resu
     assert_eq!(response, "check tracking");
     let other = call("predict", json!({"graph":graph,"text":"payment invoice"}))?;
     assert_eq!(other["result"]["text"], "review invoice");
+    let mut bounded = graph.clone();
+    bounded["reply_tokens"] = json!(1);
+    let short = call("predict", json!({"graph":bounded,"text":"urgent package"}))?;
+    assert_eq!(short["result"]["text"], "check");
+    bounded["reply_tokens"] = json!(65);
+    assert!(call("validate", json!({"graph":bounded})).is_err());
     let evaluation = call("evaluate", json!({"graph":graph,"demo":true}))?;
     assert_eq!(evaluation["task"], "reply");
     let correct = evaluation["systems"][0]["correct"].as_u64().unwrap();

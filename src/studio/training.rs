@@ -9,12 +9,13 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
+    cell::Cell,
     path::Path,
     sync::{
         Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 #[derive(Default)]
@@ -25,6 +26,21 @@ pub(super) struct Training {
 
 fn checkpoint_due(done: usize, total: usize, interval: usize, stop: bool) -> bool {
     stop || (interval > 0 && done > 0 && (done.is_multiple_of(interval) || done == total))
+}
+
+fn device_error(error: &anyhow::Error) -> bool {
+    matches!(
+        error.to_string().as_str(),
+        "gpu_failed" | "gpu_memory" | "gpu_size" | "gpu_unavailable"
+    )
+}
+
+fn training_error(error: anyhow::Error) -> anyhow::Error {
+    if device_error(&error) || matches!(error.to_string().as_str(), "memory" | "cancelled") {
+        error
+    } else {
+        error.context("train")
+    }
 }
 
 impl Training {
@@ -74,29 +90,41 @@ impl Training {
         ensure!(labels.len() == models[0].labels.len(), "dataset");
         let start = Instant::now();
         let params = models.iter().map(|model| model.params()).sum::<usize>();
-        let trainer = Trainer::select_for(device, data.len(), params)?;
-        let report = |done: usize, loss: Option<f32>| {
-            let elapsed = start.elapsed().as_secs_f64();
-            let eta = (done > 0).then(|| elapsed * (EPOCHS - done) as f64 / done as f64);
-            let mut status = json!({"done":done,"total":EPOCHS,"elapsed":elapsed,
-                  "loss":loss,"rss":system::rss(),"eta":eta});
-            trainer.attach(&mut status);
-            *self.progress.lock().unwrap() = status;
+        let mut trainer = Trainer::select_for(device, data.len(), params)?;
+        let mut fallback = None::<String>;
+        let gate = loop {
+            let report = |done: usize, loss: Option<f32>| {
+                let elapsed = start.elapsed().as_secs_f64();
+                let eta = (done > 0).then(|| elapsed * (EPOCHS - done) as f64 / done as f64);
+                let mut status = json!({"done":done,"total":EPOCHS,"elapsed":elapsed,
+                      "loss":loss,"rss":system::rss(),"eta":eta});
+                if let Some(reason) = fallback.as_ref() {
+                    status["fallback"] = json!(reason);
+                }
+                trainer.attach(&mut status);
+                *self.progress.lock().unwrap() = status;
+            };
+            report(0, None);
+            match mixture::train_with(
+                &mut models,
+                &data,
+                EPOCHS,
+                || self.stop.load(Ordering::Acquire),
+                |done, loss| report(done, Some(loss)),
+                &trainer,
+            ) {
+                Ok(gate) => break gate,
+                Err(error) if device_error(&error) && trainer.fallback_to_cpu() => {
+                    fallback = Some(error.to_string());
+                }
+                Err(error)
+                    if error.to_string() == "Mixture training exceeds the CPU work limit" =>
+                {
+                    return Err(anyhow::anyhow!("joint_limit"));
+                }
+                Err(error) => return Err(training_error(error)),
+            }
         };
-        report(0, None);
-        let gate = mixture::train_with(
-            &mut models,
-            &data,
-            EPOCHS,
-            || self.stop.load(Ordering::Acquire),
-            |done, loss| report(done, Some(loss)),
-            &trainer,
-        )
-        .map_err(|error| match error.to_string().as_str() {
-            "Mixture training exceeds the CPU work limit" => anyhow::anyhow!("joint_limit"),
-            "cancelled" | "gpu_memory" | "gpu_failed" => error,
-            _ => error.context("train"),
-        })?;
         ensure!(!self.stop.load(Ordering::Acquire), "cancelled");
         for (id, model) in ids.iter().zip(models) {
             p.experts
@@ -135,7 +163,8 @@ impl Training {
                     },
                 )
             })?;
-        let trainer = Trainer::select_for(device, largest.0, largest.1)?;
+        let mut trainer = Trainer::select_for(device, largest.0, largest.1)?;
+        let mut fallback = None::<String>;
         let mut done = 0usize;
         for e in &mut p.experts {
             while e.remaining > 0 {
@@ -144,14 +173,23 @@ impl Training {
                 let mut status = json!({"done":done,"total":total,"elapsed":elapsed,"expert":e.name,
                     "loss":e.model.loss,"rss":system::rss(),
                     "eta":(done>0).then(||elapsed*(total-done) as f64/done as f64)});
+                if let Some(reason) = fallback.as_ref() {
+                    status["fallback"] = json!(reason);
+                }
                 trainer.attach(&mut status);
                 *self.progress.lock().unwrap() = status;
-                e.model
-                    .train_epoch_with(&e.data, &e.config, &trainer)
-                    .map_err(|error| match error.to_string().as_str() {
-                        "gpu_failed" | "gpu_memory" => error,
-                        _ => error.context("train"),
-                    })?;
+                let result =
+                    e.model
+                        .train_epoch_with_control(&e.data, &e.config, &trainer, &|| {
+                            self.stop.load(Ordering::Acquire)
+                        });
+                if let Err(error) = result {
+                    if device_error(&error) && trainer.fallback_to_cpu() {
+                        fallback = Some(error.to_string());
+                        continue;
+                    }
+                    return Err(training_error(error));
+                }
                 e.remaining -= 1;
                 done += 1;
             }
@@ -160,6 +198,9 @@ impl Training {
         p.validate()?;
         p.graph.validate_with(&p.experts, p.mixture.as_ref())?;
         let mut status = json!({"done":done,"total":total,"elapsed":start.elapsed().as_secs_f64(),"rss":system::rss(),"eta":0.0});
+        if let Some(reason) = fallback.as_ref() {
+            status["fallback"] = json!(reason);
+        }
         trainer.attach(&mut status);
         *self.progress.lock().unwrap() = status.clone();
         Ok(status)
@@ -181,16 +222,23 @@ impl Training {
         ensure!(total > 0 && !p.experts[idx].data.is_empty(), "dataset");
         let start = Instant::now();
         let model = &p.experts[idx].model;
-        let trainer = Trainer::select_for(
+        let rows = model.training_rows(&p.experts[idx].data)?;
+        let config = &p.experts[idx].config;
+        let mut trainer = Trainer::select_for_model(
             device,
-            model.training_rows(&p.experts[idx].data)?,
-            model.params(),
+            model,
+            rows,
+            config.batch.saturating_mul(config.accumulation),
         )?;
+        let mut fallback = None::<String>;
         for done in 0..=total {
             let elapsed = start.elapsed().as_secs_f64();
             let e = &p.experts[idx];
             let mut status = json!({"done":done,"total":total,"elapsed":elapsed,
                 "loss":e.model.loss,"rss":system::rss(),"eta":if done>0{Some(elapsed*((total-done) as f64)/(done as f64))}else{None}});
+            if let Some(reason) = fallback.as_ref() {
+                status["fallback"] = json!(reason);
+            }
             trainer.attach(&mut status);
             *self.progress.lock().unwrap() = status;
             let stop = self.stop.load(Ordering::Acquire) && done < total;
@@ -200,14 +248,70 @@ impl Training {
             if stop || done == total {
                 return Ok(stop);
             }
-            let e = &mut p.experts[idx];
-            e.model
-                .train_epoch_with(&e.data, &e.config, &trainer)
-                .map_err(|e| match e.to_string().as_str() {
-                    "gpu_failed" | "gpu_memory" => e,
-                    _ => e.context("train"),
-                })?;
-            e.remaining -= 1;
+            loop {
+                let updated = Cell::new(Instant::now());
+                let report = |processed: usize, count: usize, loss: f32| {
+                    let now = Instant::now();
+                    if processed != count
+                        && now.duration_since(updated.get()) < Duration::from_millis(100)
+                    {
+                        return;
+                    }
+                    updated.set(now);
+                    let completed = done as f64 + processed as f64 / count.max(1) as f64;
+                    let elapsed = now.duration_since(start).as_secs_f64();
+                    let eta = (completed > 0.0)
+                        .then(|| elapsed * (total as f64 - completed).max(0.0) / completed);
+                    let mut status = json!({"done":done,"total":total,"epochRows":processed,"epochTotal":count,
+                        "loss":loss,"elapsed":elapsed,"rss":system::rss(),"eta":eta});
+                    if let Some(reason) = fallback.as_ref() {
+                        status["fallback"] = json!(reason);
+                    }
+                    trainer.attach(&mut status);
+                    *self.progress.lock().unwrap() = status;
+                };
+                let result = {
+                    let e = &mut p.experts[idx];
+                    e.model.train_epoch_with_progress(
+                        &e.data,
+                        &e.config,
+                        &trainer,
+                        &|| self.stop.load(Ordering::Acquire),
+                        &report,
+                    )
+                };
+                match result {
+                    Ok(_) => {
+                        p.experts[idx].remaining -= 1;
+                        break;
+                    }
+                    Err(error) if error.to_string() == "cancelled" => {
+                        // The network kept the last complete epoch. A partial
+                        // epoch never overwrites a checkpoint or its optimizer.
+                        p.save(path).context("checkpoint")?;
+                        let mut status = json!({"done":done,"total":total,"epochRows":0,"epochTotal":rows,
+                            "loss":p.experts[idx].model.loss,"elapsed":start.elapsed().as_secs_f64(),
+                            "rss":system::rss(),"eta":null,"stopped":true});
+                        if let Some(reason) = fallback.as_ref() {
+                            status["fallback"] = json!(reason);
+                        }
+                        trainer.attach(&mut status);
+                        *self.progress.lock().unwrap() = status;
+                        return Ok(true);
+                    }
+                    Err(error) if device_error(&error) && trainer.fallback_to_cpu() => {
+                        // Retry the same epoch only in Auto mode; failed GPU
+                        // work was transactional and has not mutated the model.
+                        fallback = Some(error.to_string());
+                        let mut status = json!({"done":done,"total":total,"epochRows":0,"epochTotal":rows,
+                            "loss":p.experts[idx].model.loss,"elapsed":start.elapsed().as_secs_f64(),
+                            "rss":system::rss(),"eta":null,"fallback":fallback});
+                        trainer.attach(&mut status);
+                        *self.progress.lock().unwrap() = status;
+                    }
+                    Err(error) => return Err(training_error(error)),
+                }
+            }
         }
         unreachable!()
     }

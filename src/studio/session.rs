@@ -81,6 +81,22 @@ impl Session {
         "recovery":!slots.is_empty(),"checkpoints":slots})
     }
 
+    fn check_csv(&self, project: &Project, existing: bool, v: &Value) -> Result<()> {
+        if v["source"] != "csv" {
+            return Ok(());
+        }
+        let kind = if existing {
+            &project.by_id(number(&v["id"])?)?.model.kind
+        } else {
+            string(&v["kind"])?
+        };
+        ensure!(
+            self.csv.as_ref().is_some_and(|data| data.compatible(kind)),
+            "csv"
+        );
+        Ok(())
+    }
+
     pub(super) fn request(
         &mut self,
         cmd: SessionCommand,
@@ -286,6 +302,11 @@ impl Session {
                 });
                 return Ok(meta);
             }
+            SessionCommand::Estimate => {
+                let p = self.project.as_ref().context("project")?;
+                self.check_csv(p, !v["id"].is_null(), v)?;
+                return experts::estimate(p, v, self.csv.as_ref().map(|d| d.rows.as_slice()));
+            }
             SessionCommand::Save => {
                 let p = self.project.as_mut().context("project")?;
                 let draft = graph(&v["graph"])?;
@@ -351,19 +372,15 @@ impl Session {
                     system::available(),
                     96 * 1024 * 1024 + existing.working_bytes().saturating_mul(3),
                 )?;
-                if matches!(command, ExpertCommand::Add | ExpertCommand::Train)
-                    && v["source"] == "csv"
-                {
-                    let kind = if command == ExpertCommand::Add {
-                        string(&v["kind"])?
-                    } else {
-                        &existing.by_id(number(&v["id"])?)?.model.kind
-                    };
-                    ensure!(
-                        self.csv.as_ref().is_some_and(|data| data.compatible(kind)),
-                        "csv"
-                    );
+                if matches!(command, ExpertCommand::Add | ExpertCommand::Train) {
+                    self.check_csv(existing, command == ExpertCommand::Train, v)?;
                 }
+                experts::admit_training(
+                    existing,
+                    command,
+                    v,
+                    self.csv.as_ref().map(|d| d.rows.as_slice()),
+                )?;
                 let mut p = existing.clone();
                 p.graph = graph(&v["graph"])?;
                 let mutation = experts::apply(

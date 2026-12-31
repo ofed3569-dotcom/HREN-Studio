@@ -65,6 +65,18 @@ pub(super) fn compare(project: &Project, current: &Graph, data: &[Sample]) -> Re
             graphs.push((Some(&variant.name), &variant.graph));
         }
     }
+    let mut remaining = EVAL_WORK;
+    let mut eligible = Vec::new();
+    for (name, graph) in graphs {
+        let work = estimate(project, graph, data.len())?;
+        if work > remaining {
+            ensure!(name.is_some(), "eval_limit");
+            continue;
+        }
+        remaining -= work;
+        eligible.push((name, graph));
+    }
+    let graphs = eligible;
     let mut held = BTreeSet::new();
     let mut targets = Vec::new();
     for row in data {
@@ -133,19 +145,30 @@ pub(super) fn read_flow(text: &str) -> Result<(&'static str, Vec<Sample>)> {
 }
 
 const FLOW_EVAL_ROWS: usize = 256;
-const FLOW_EVAL_WORK: usize = 500_000_000;
+// Bound total evaluation work across variants, including larger trainable
+// architectures and the configured maximum reply length of each flow.
+const EVAL_WORK: usize = 4_000_000_000;
 
 fn estimate(project: &Project, graph: &Graph, rows: usize) -> Result<usize> {
     let work = if graph.is_flow(&project.experts) {
         graph.flow_work_estimate(&project.experts)?
     } else {
-        graph
+        let experts: u64 = graph
             .nodes
             .iter()
             .filter_map(|n| n.expert)
             .filter_map(|id| project.by_id(id).ok())
             .map(|e| e.model.params() as u64)
-            .sum()
+            .sum();
+        let gate = if graph.uses_gate() {
+            project
+                .mixture
+                .as_ref()
+                .map_or(0, |mixture| mixture.gate.params() as u64)
+        } else {
+            0
+        };
+        experts.saturating_add(gate)
     };
     Ok(usize::try_from(work)
         .unwrap_or(usize::MAX)
@@ -321,7 +344,7 @@ pub(super) fn compare_flow(
     for variant in &project.variants {
         graphs.push((Some(&variant.name), &variant.graph));
     }
-    let mut remaining = FLOW_EVAL_WORK;
+    let mut remaining = EVAL_WORK;
     let mut unknown = false;
     let mut systems = vec![];
     let mut labels = vec![];

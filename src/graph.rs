@@ -16,6 +16,8 @@ pub struct Graph {
     pub edges: Vec<Edge>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rounds: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_tokens: Option<u8>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -112,6 +114,10 @@ impl Graph {
         ensure!(
             self.rounds.is_none_or(|n| (1..=16).contains(&n)),
             "flow_rounds"
+        );
+        ensure!(
+            self.reply_tokens.is_none_or(|n| (1..=64).contains(&n)),
+            "flow_tokens"
         );
         let mut ids = BTreeSet::new();
         let mut used = BTreeSet::new();

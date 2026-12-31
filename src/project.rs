@@ -3,14 +3,14 @@
 
 use crate::{
     graph::Graph,
-    network::{Config, Network, Sample},
+    network::{Config, Network, Sample, parameter_storage_bound},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::{self, BufReader, BufWriter, Read, Write},
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -20,8 +20,11 @@ pub use demos::example_data;
 pub(crate) use demos::plan as demo_plan;
 
 const MIB: usize = 1024 * 1024;
-pub const FILE_LIMIT: usize = 256 * MIB;
-pub const MODEL_FILE_LIMIT: usize = 32 * MIB;
+// Larger experts use packed parameter arrays. The limits bound parsing and
+// disk use independently of a particular machine's RAM/VRAM admission check.
+pub const FILE_LIMIT: usize = 2048 * MIB;
+pub const MODEL_FILE_LIMIT: usize = 640 * MIB;
+pub(crate) const PROJECT_DATA_LIMIT: usize = 20 * MIB;
 pub const EXPERT_LIMIT: usize = 24;
 pub const DATA: &str = include_str!("../assets/helpdesk.csv");
 
@@ -100,19 +103,67 @@ pub fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>> {
 }
 
 pub fn read_json<T: DeserializeOwned>(path: &Path, limit: usize) -> Result<T> {
-    let bytes = read_limited(path, limit)?;
-    serde_json::from_slice(&bytes).context("corrupt")
+    let file = File::open(path).context("open")?;
+    let size = file.metadata()?.len();
+    ensure!(size <= limit as u64, "size");
+    check_memory(
+        crate::system::available(),
+        (size as usize).saturating_mul(6),
+    )?;
+    // Stream from disk rather than holding a second full project in memory.
+    let mut reader = BufReader::new(file.take(limit as u64 + 1));
+    let value = serde_json::from_reader(&mut reader).context("corrupt")?;
+    ensure!(reader.into_inner().limit() > 0, "size");
+    Ok(value)
 }
 
 pub fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    let bytes = serde_json::to_vec(value)?;
-    ensure!(bytes.len() <= FILE_LIMIT, "size");
-    atomic_write(path, &bytes).context("write")
+    write_json_limited(path, value, FILE_LIMIT)
+}
+
+struct LimitedWriter<W> {
+    inner: W,
+    remaining: usize,
+    exceeded: bool,
+}
+
+impl<W: Write> Write for LimitedWriter<W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if data.len() > self.remaining {
+            self.exceeded = true;
+            return Err(io::Error::other("size"));
+        }
+        let written = self.inner.write(data)?;
+        self.remaining -= written;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+pub(crate) fn write_json_limited(path: &Path, value: &impl Serialize, limit: usize) -> Result<()> {
+    write_atomic(path, |file| {
+        let mut writer = LimitedWriter {
+            inner: BufWriter::new(file),
+            remaining: limit,
+            exceeded: false,
+        };
+        let result = serde_json::to_writer(&mut writer, value);
+        ensure!(!writer.exceeded, "size");
+        result.context("write")?;
+        writer.flush().context("write")
+    })
 }
 
 /// Same-directory temporary file, explicit flush, then replace. A failed
 /// serialization, flush or rename leaves the last readable version in place.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomic(path, |file| file.write_all(bytes).context("write"))
+}
+
+fn write_atomic(path: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let temp = path.with_file_name(format!(
         ".hren-{}-{}-{}.tmp",
@@ -125,14 +176,25 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut file = OpenOptions::new()
         .create_new(true)
         .write(true)
-        .open(&temp)?;
-    let result = file.write_all(bytes).and_then(|_| file.sync_all());
+        .open(&temp)
+        .context("write")?;
+    let result = write(&mut file).and_then(|_| file.sync_all().context("write"));
     drop(file);
-    if let Err(e) = result.and_then(|_| fs::rename(&temp, path)) {
+    if let Err(e) = result.and_then(|_| fs::rename(&temp, path).context("write")) {
         let _ = fs::remove_file(temp);
-        return Err(e.into());
+        return Err(e);
     }
     Ok(())
+}
+
+pub(crate) fn expert_storage_bound(params: usize) -> usize {
+    parameter_storage_bound(params).saturating_add(65536)
+}
+
+pub(crate) fn dataset_storage_bound(data: &[Sample]) -> Result<usize> {
+    data.iter().try_fold(0usize, |total, sample| {
+        Ok(total.saturating_add(serde_json::to_vec(sample)?.len() + 1))
+    })
 }
 
 impl Expert {
@@ -157,7 +219,7 @@ impl Expert {
     pub fn summary(&self) -> Value {
         json!({"id":self.id,"name":self.name,"kind":self.model.kind,"params":self.model.params(),
             "bytes":self.model.bytes(),"epochs":self.model.epochs,"loss":self.model.loss,"labels":self.model.labels,
-            "width":self.model.width(),"inputs":self.model.input_names(),
+            "width":self.model.width(),"architecture":self.model.architecture(),"inputs":self.model.input_names(),
             "samples":self.data.len(),"config":self.config,"remaining":self.remaining})
     }
 }
@@ -213,23 +275,10 @@ impl Project {
         ensure!(self.experts.len() <= EXPERT_LIMIT, "limit");
         let mut ids = std::collections::BTreeSet::new();
         let mut names = std::collections::BTreeSet::new();
-        let mut size = 0usize;
-        // Bound worst-case JSON, including optimizer moments after training.
-        // Leave room for configuration, graph fields and escaped names.
-        let mut model_storage = MIB;
         for e in &self.experts {
             ensure!(ids.insert(e.id), "corrupt");
             ensure!(names.insert(e.name.trim().to_lowercase()), "duplicate_name");
             e.check()?;
-            model_storage =
-                model_storage.saturating_add(e.model.params().saturating_mul(64) + 65536);
-            ensure!(model_storage <= FILE_LIMIT, "size");
-            // Count JSON escapes before training. Leave room for all model arrays,
-            // including Adam buffers which can grow from zeros to full decimals.
-            for sample in &e.data {
-                size += serde_json::to_vec(sample)?.len() + 1;
-                ensure!(size <= 20 * MIB, "size");
-            }
         }
         ensure!(self.variants.len() <= 6, "variant_limit");
         let mut used = std::collections::BTreeSet::new();
@@ -268,11 +317,11 @@ impl Project {
                 );
             }
         }
-        if let Some(m) = &self.mixture {
-            model_storage =
-                model_storage.saturating_add(m.gate.params().saturating_mul(64) + 65536);
-        }
-        ensure!(model_storage.saturating_add(size) <= FILE_LIMIT, "size");
+        let (storage, data_storage) = self.storage_bound()?;
+        ensure!(
+            storage <= FILE_LIMIT && data_storage <= PROJECT_DATA_LIMIT,
+            "size"
+        );
         ensure!(
             self.demo_scenario
                 .as_deref()
@@ -293,6 +342,22 @@ impl Project {
         }
     }
     /// Resident allocation estimate for candidate copies, excluding OS/renderer.
+    /// Conservative on-disk bound used before allocating a proposed expert.
+    /// Large arrays use packed f32 encodings; small legacy arrays retain their
+    /// original JSON representation, including full-precision Adam moments.
+    pub(crate) fn storage_bound(&self) -> Result<(usize, usize)> {
+        let mut models = MIB;
+        let mut data = 0usize;
+        for expert in &self.experts {
+            models = models.saturating_add(expert_storage_bound(expert.model.params()));
+            data = data.saturating_add(dataset_storage_bound(&expert.data)?);
+        }
+        if let Some(mixture) = &self.mixture {
+            models = models.saturating_add(expert_storage_bound(mixture.gate.params()));
+        }
+        Ok((models.saturating_add(data), data))
+    }
+
     pub fn working_bytes(&self) -> usize {
         let models = self
             .experts
@@ -325,10 +390,50 @@ impl Project {
     }
     pub fn save(&self, path: &Path) -> Result<()> {
         self.validate()?;
+        // The streaming writer encodes at most one parameter array at a time.
         check_memory(
             crate::system::available(),
-            self.working_bytes().saturating_mul(7),
+            self.working_bytes()
+                .saturating_mul(2)
+                .saturating_add(16 * MIB),
         )?;
         write_json(path, self)
+    }
+}
+
+#[cfg(test)]
+mod storage_tests {
+    use super::*;
+
+    #[test]
+    fn bounded_streaming_write_leaves_previous_file_intact() -> Result<()> {
+        let path = std::env::temp_dir().join(format!(
+            "hren-storage-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        let result = (|| {
+            write_json_limited(&path, &json!({"value":42}), 32)?;
+            let before = fs::read(&path)?;
+            let result =
+                write_json_limited(&path, &json!({"value":"too long to fit".repeat(10)}), 32);
+            ensure!(
+                result.unwrap_err().to_string() == "size",
+                "limit check failed"
+            );
+            assert_eq!(fs::read(&path)?, before);
+            assert_eq!(
+                read_json::<Value>(&path, before.len())?,
+                json!({"value":42})
+            );
+            assert!(read_json::<Value>(&path, before.len() - 1).is_err());
+            Ok(())
+        })();
+        if path.is_file() {
+            fs::remove_file(path)?;
+        }
+        result
     }
 }

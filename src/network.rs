@@ -6,7 +6,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::size_of;
 
+mod architecture;
+use architecture::Layout;
+pub use architecture::{
+    Activation, Architecture, Family, MAX_LAYERS, MAX_PARAMS, MAX_WIDTH, ModelEstimate,
+    parameter_storage_bound,
+};
 mod data;
+mod packed;
 pub use data::parse_training_csv;
 mod device;
 pub(crate) use device::Trainer;
@@ -16,14 +23,12 @@ pub mod mixture;
 #[cfg(test)]
 mod types_tests;
 
-const FORMAT_VERSION: u32 = 1;
+const LEGACY_FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
 const BINS: usize = 256;
 const HIDDEN: usize = 32;
-const MAX_WIDTH: usize = 256;
 const MAX_CLASS_LABELS: usize = 64;
 const MAX_LABELS: usize = 256;
-pub(crate) const MAX_PARAMS: usize =
-    2 * BINS * MAX_WIDTH + MAX_WIDTH + MAX_LABELS * (MAX_WIDTH + 1);
 const MAX_ROWS: usize = 20_000;
 const MAX_TEXT: usize = 16 * 1024;
 const MAX_LABEL: usize = 128;
@@ -87,20 +92,30 @@ impl Config {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Network {
+    #[serde(deserialize_with = "packed::deserialize_labels")]
     pub labels: Vec<String>,
     pub kind: String,
     pub epochs: usize,
     pub loss: Option<f32>,
     version: u32,
+    #[serde(with = "packed")]
     weights: Vec<f32>,
+    #[serde(with = "packed")]
     first_moment: Vec<f32>,
+    #[serde(with = "packed")]
     second_moment: Vec<f32>,
     adam_steps: u64,
     rng_state: u64,
     #[serde(default = "default_width", skip_serializing_if = "is_default_width")]
     width: usize,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "packed::deserialize_input_names"
+    )]
     input_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    architecture: Option<Architecture>,
 }
 
 fn default_width() -> usize {
@@ -111,35 +126,23 @@ fn is_default_width(width: &usize) -> bool {
     *width == HIDDEN
 }
 
-fn valid_width(width: usize) -> bool {
-    matches!(width, 32 | 64 | 128 | 256)
+fn zeros(len: usize) -> Result<Vec<f32>> {
+    let mut values = Vec::new();
+    values.try_reserve_exact(len).context("memory")?;
+    values.resize(len, 0.0);
+    Ok(values)
 }
 
-// Contiguous parameter blocks make the sparse input projection and backpropagation simple.
-struct Layout {
-    hidden_bias: usize,
-    output_weights: usize,
-    output_bias: usize,
-    params: usize,
+fn copy_values(source: &[f32]) -> Result<Vec<f32>> {
+    let mut values = Vec::new();
+    values.try_reserve_exact(source.len()).context("memory")?;
+    values.extend_from_slice(source);
+    Ok(values)
 }
 
-impl Layout {
-    #[cfg(test)]
-    fn new(input: usize, classes: usize) -> Self {
-        Self::sized(input, classes, HIDDEN)
-    }
-
-    fn sized(input: usize, classes: usize, width: usize) -> Self {
-        let hidden_bias = input * width;
-        let output_weights = hidden_bias + width;
-        let output_bias = output_weights + classes * width;
-        Self {
-            hidden_bias,
-            output_weights,
-            output_bias,
-            params: output_bias + classes,
-        }
-    }
+fn check_cancel(stop: &impl Fn() -> bool) -> Result<()> {
+    ensure!(!stop(), "cancelled");
+    Ok(())
 }
 
 fn input_size(kind: &str) -> Result<usize> {
@@ -281,9 +284,21 @@ fn features(kind: &str, text: &str) -> Vec<(usize, f32)> {
     result
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
+struct LayerState {
+    activated: Vec<f32>,
+    residual_output: Option<Vec<f32>>,
+}
+
+impl LayerState {
+    fn values(&self) -> &[f32] {
+        self.residual_output.as_deref().unwrap_or(&self.activated)
+    }
+}
+
+#[derive(Clone)]
 struct Forward {
-    hidden: [f32; MAX_WIDTH],
+    states: Vec<LayerState>,
     scores: [f32; MAX_LABELS],
     probabilities: [f32; MAX_LABELS],
     max_score: f32,
@@ -309,72 +324,149 @@ impl Network {
     }
 
     pub fn new_sized(kind: &str, samples: &[Sample], seed: u64, width: usize) -> Result<Self> {
-        ensure!(
-            valid_width(width),
-            "Hidden width must be 32, 64, 128 or 256"
-        );
+        Self::new_architecture(kind, samples, seed, Architecture::dense_tanh(width))
+    }
+
+    pub fn new_architecture(
+        kind: &str,
+        samples: &[Sample],
+        seed: u64,
+        architecture: Architecture,
+    ) -> Result<Self> {
+        let (schema, layout) = Self::schema_layout(kind, samples, &architecture)?;
+        Self::initialize_layout(
+            kind,
+            schema.labels,
+            schema.inputs,
+            seed,
+            architecture,
+            &layout,
+        )
+    }
+
+    pub fn estimate(
+        kind: &str,
+        samples: &[Sample],
+        architecture: &Architecture,
+    ) -> Result<ModelEstimate> {
+        let (schema, layout) = Self::schema_layout(kind, samples, architecture)?;
+        Ok(layout.estimate(schema.rows))
+    }
+
+    pub fn estimate_model(&self) -> Result<ModelEstimate> {
+        self.validate()?;
+        Ok(self.layout()?.estimate(0))
+    }
+
+    fn schema_layout(
+        kind: &str,
+        samples: &[Sample],
+        architecture: &Architecture,
+    ) -> Result<(data::Schema, Layout)> {
         let schema = data::schema(kind, samples)?;
         ensure!(
             kind == "signal" || schema.labels.len() >= 2,
             "Training requires at least two distinct labels or reply tokens"
         );
-        let input = if matches!(kind, "signal" | "signal-classifier") {
+        let inputs = if matches!(kind, "signal" | "signal-classifier") {
             schema.inputs.len()
         } else {
             input_size(kind)?
         };
-        Ok(Self::initialize_sized(
-            kind,
-            schema.labels,
-            schema.inputs,
-            seed,
-            input,
-            width,
-        ))
+        let layout = Layout::build(inputs, schema.labels.len(), architecture)?;
+        Ok((schema, layout))
     }
 
-    fn initialize(kind: &str, labels: Vec<String>, seed: u64, input: usize) -> Self {
-        Self::initialize_sized(kind, labels, vec![], seed, input, HIDDEN)
+    fn initialize(kind: &str, labels: Vec<String>, seed: u64, input: usize) -> Result<Self> {
+        let architecture = Architecture::dense_tanh(HIDDEN);
+        let layout = Layout::build(input, labels.len(), &architecture)?;
+        Self::initialize_layout(kind, labels, vec![], seed, architecture, &layout)
     }
 
-    fn initialize_sized(
+    fn initialize_layout(
         kind: &str,
         labels: Vec<String>,
         input_names: Vec<String>,
         seed: u64,
-        input: usize,
-        width: usize,
-    ) -> Self {
-        let classes = labels.len();
-        let layout = Layout::sized(input, classes, width);
-        let mut weights = vec![0.0; layout.params];
+        architecture: Architecture,
+        layout: &Layout,
+    ) -> Result<Self> {
+        let required = layout
+            .params
+            .checked_mul(3 * size_of::<f32>())
+            .and_then(|bytes| bytes.checked_add(32 * 1024 * 1024))
+            .context("Model memory estimate overflow")?;
+        if let Some(available) = crate::system::available() {
+            ensure!(available >= required as u64, "memory");
+        }
+        let mut weights = zeros(layout.params)?;
         let mut rng_state = seed;
-        let input_bound = (6.0 / (input + width) as f32).sqrt();
-        let output_bound = (6.0 / (width + classes) as f32).sqrt();
-        for weight in &mut weights[..layout.hidden_bias] {
-            *weight = uniform_weight(&mut rng_state, input_bound);
+        for layer in &layout.layers {
+            // Preserve the original Xavier initialization and RNG sequence for
+            // legacy tanh networks. ReLU families use a fan-in scaled bound.
+            let mut bound = match layer.activation {
+                Some(Activation::Relu) => (6.0 / layer.input as f32).sqrt(),
+                Some(Activation::LeakyRelu) => (6.0 / (1.0001 * layer.input as f32)).sqrt(),
+                _ => (6.0 / (layer.input + layer.output) as f32).sqrt(),
+            };
+            if layer.residual {
+                bound /= ((architecture.layers.len() - 1) as f32).sqrt();
+            }
+            for weight in &mut weights[layer.weights..layer.bias] {
+                *weight = uniform_weight(&mut rng_state, bound);
+            }
         }
-        for weight in &mut weights[layout.output_weights..layout.output_bias] {
-            *weight = uniform_weight(&mut rng_state, output_bound);
-        }
-        Self {
+        let (version, width, spec) = if let Some(width) = architecture.legacy_width() {
+            (LEGACY_FORMAT_VERSION, width, None)
+        } else {
+            (FORMAT_VERSION, HIDDEN, Some(architecture))
+        };
+        Ok(Self {
             labels,
             kind: kind.to_owned(),
             epochs: 0,
             loss: None,
-            version: FORMAT_VERSION,
+            version,
             weights,
-            first_moment: vec![0.0; layout.params],
-            second_moment: vec![0.0; layout.params],
+            first_moment: zeros(layout.params)?,
+            second_moment: zeros(layout.params)?,
             adam_steps: 0,
             rng_state,
             width,
             input_names,
-        }
+            architecture: spec,
+        })
+    }
+
+    pub fn architecture(&self) -> Architecture {
+        self.architecture
+            .clone()
+            .unwrap_or_else(|| Architecture::dense_tanh(self.width))
     }
 
     pub fn width(&self) -> usize {
-        self.width
+        self.architecture
+            .as_ref()
+            .and_then(|spec| spec.layers.first().copied())
+            .unwrap_or(self.width)
+    }
+
+    pub(crate) fn try_clone_model(&self) -> Result<Self> {
+        Ok(Self {
+            labels: self.labels.clone(),
+            kind: self.kind.clone(),
+            epochs: self.epochs,
+            loss: self.loss,
+            version: self.version,
+            weights: copy_values(&self.weights)?,
+            first_moment: copy_values(&self.first_moment)?,
+            second_moment: copy_values(&self.second_moment)?,
+            adam_steps: self.adam_steps,
+            rng_state: self.rng_state,
+            width: self.width,
+            input_names: self.input_names.clone(),
+            architecture: self.architecture.clone(),
+        })
     }
 
     pub fn is_signal(&self) -> bool {
@@ -402,19 +494,24 @@ impl Network {
     }
 
     fn layout(&self) -> Result<Layout> {
-        Ok(Layout::sized(
-            self.input_count()?,
-            self.labels.len(),
-            self.width,
-        ))
+        Layout::build(self.input_count()?, self.labels.len(), &self.architecture())
     }
 
     pub fn validate(&self) -> Result<()> {
-        ensure!(
-            self.version == FORMAT_VERSION,
-            "Unsupported network format version"
-        );
-        ensure!(valid_width(self.width), "Invalid model hidden width");
+        match (self.version, self.architecture.as_ref()) {
+            (LEGACY_FORMAT_VERSION, None) => ensure!(
+                matches!(self.width, 32 | 64 | 128 | 256),
+                "Invalid legacy model hidden width"
+            ),
+            (FORMAT_VERSION, Some(spec)) => {
+                ensure!(
+                    self.width == HIDDEN,
+                    "Architecture model contains a conflicting legacy width"
+                );
+                spec.validate()?;
+            }
+            _ => bail!("Unsupported or inconsistent network format version"),
+        }
         let input = self.input_count()?;
         if self.is_signal() {
             ensure!(
@@ -468,8 +565,7 @@ impl Network {
             self.labels.windows(2).all(|pair| pair[0] < pair[1]),
             "Model labels must be sorted and unique"
         );
-        let params = Layout::sized(input, self.labels.len(), self.width).params;
-        ensure!(params <= MAX_PARAMS, "Model parameter limit exceeded");
+        let params = self.layout()?.params;
         ensure!(
             self.weights.len() == params
                 && self.first_moment.len() == params
@@ -540,6 +636,28 @@ impl Network {
         cfg: &Config,
         trainer: &Trainer,
     ) -> Result<f32> {
+        self.train_epoch_with_control(samples, cfg, trainer, &|| false)
+    }
+
+    pub(crate) fn train_epoch_with_control(
+        &mut self,
+        samples: &[Sample],
+        cfg: &Config,
+        trainer: &Trainer,
+        stop: &impl Fn() -> bool,
+    ) -> Result<f32> {
+        self.train_epoch_with_progress(samples, cfg, trainer, stop, &|_, _, _| {})
+    }
+
+    pub(crate) fn train_epoch_with_progress(
+        &mut self,
+        samples: &[Sample],
+        cfg: &Config,
+        trainer: &Trainer,
+        stop: &impl Fn() -> bool,
+        progress: &impl Fn(usize, usize, f32),
+    ) -> Result<f32> {
+        check_cancel(stop)?;
         self.validate()?;
         let rows = data::prepare(self, samples)?;
         cfg.validate()?;
@@ -547,12 +665,15 @@ impl Network {
             self.epochs < MAX_TOTAL_EPOCHS,
             "Model has reached the total epoch limit"
         );
+        check_cancel(stop)?;
         // Commit the epoch only after all calculations and model validation succeed.
-        let mut candidate = self.clone();
-        let loss = candidate.run_epoch(&rows, cfg, trainer)?;
+        let mut candidate = self.try_clone_model()?;
+        let loss = candidate.run_epoch(&rows, cfg, trainer, stop, progress)?;
+        check_cancel(stop)?;
         candidate.epochs += 1;
         candidate.loss = Some(loss);
         candidate.validate()?;
+        check_cancel(stop)?;
         *self = candidate;
         Ok(loss)
     }
@@ -562,6 +683,8 @@ impl Network {
         rows: &[data::Row<'_>],
         cfg: &Config,
         trainer: &Trainer,
+        stop: &impl Fn() -> bool,
+        progress: &impl Fn(usize, usize, f32),
     ) -> Result<f32> {
         #[cfg(not(windows))]
         let _ = trainer;
@@ -572,24 +695,46 @@ impl Network {
             order.swap(i, j);
         }
         let group_size = cfg.batch * cfg.accumulation;
-        let mut gradient = vec![0.0; layout.params];
+        let mut gradient = zeros(layout.params)?;
         let mut total_loss = 0.0f64;
+        let mut processed = 0usize;
+        let progress_stride = cfg.batch.min(16);
         for group in order.chunks(group_size) {
+            check_cancel(stop)?;
             gradient.fill(0.0);
             #[cfg(windows)]
             if let Some(gpu) = &trainer.gpu {
-                total_loss += self.gpu_group(gpu, rows, group, &mut gradient)?;
+                let prior_loss = total_loss;
+                let prior_rows = processed;
+                let report = |done, loss| {
+                    let done = prior_rows + done;
+                    progress(done, rows.len(), ((prior_loss + loss) / done as f64) as f32);
+                };
+                total_loss += self.gpu_group(gpu, rows, group, &mut gradient, stop, &report)?;
+                processed += group.len();
+                check_cancel(stop)?;
                 self.apply_gradient(&gradient, group.len(), cfg)?;
                 continue;
             }
-            for &index in group {
+            for (offset, &index) in group.iter().enumerate() {
+                check_cancel(stop)?;
                 let row = &rows[index];
                 let input = row.features(&self.kind);
-                let forward = self.forward(&layout, &input);
+                let forward = self.forward(&layout, &input)?;
                 let (loss, deltas) = self.loss_deltas(&row.target, &forward);
+                ensure!(loss.is_finite(), "Training produced nonfinite loss");
                 total_loss += f64::from(loss);
-                self.accumulate_logits_gradient(&layout, &input, &forward, &deltas, &mut gradient);
+                self.accumulate_logits_gradient(&layout, &input, &forward, &deltas, &mut gradient)?;
+                processed += 1;
+                if processed.is_multiple_of(progress_stride) || offset + 1 == group.len() {
+                    progress(
+                        processed,
+                        rows.len(),
+                        (total_loss / processed as f64) as f32,
+                    );
+                }
             }
+            check_cancel(stop)?;
             self.apply_gradient(&gradient, group.len(), cfg)?;
         }
         Ok((total_loss / rows.len() as f64) as f32)
@@ -602,9 +747,15 @@ impl Network {
         rows: &[data::Row<'_>],
         group: &[usize],
         gradient: &mut [f32],
+        stop: &impl Fn() -> bool,
+        report: &impl Fn(usize, f64),
     ) -> Result<f64> {
         let mut loss = 0.0;
-        for chunk in group.chunks(gpu::ROWS) {
+        let mut processed = 0;
+        let limit = gpu.max_rows(self)?;
+        ensure!(limit > 0, "gpu_memory");
+        for chunk in group.chunks(limit) {
+            check_cancel(stop)?;
             let inputs: Vec<_> = chunk
                 .iter()
                 .map(|&i| rows[i].features(&self.kind))
@@ -614,46 +765,98 @@ impl Network {
             let mut deltas = Vec::with_capacity(chunk.len());
             for (&index, forward) in chunk.iter().zip(&pass.output) {
                 let (row_loss, delta) = self.loss_deltas(&rows[index].target, forward);
+                ensure!(row_loss.is_finite(), "Training produced nonfinite loss");
                 loss += f64::from(row_loss);
                 deltas.push(delta);
             }
+            check_cancel(stop)?;
             gpu.backward(pass, &deltas, gradient)?;
+            processed += chunk.len();
+            report(processed, loss);
         }
+        check_cancel(stop)?;
         Ok(loss)
     }
 
-    fn forward(&self, layout: &Layout, input: &[(usize, f32)]) -> Forward {
-        let width = self.width;
-        let mut hidden = [0.0; MAX_WIDTH];
-        hidden[..width].copy_from_slice(&self.weights[layout.hidden_bias..layout.output_weights]);
-        for &(index, value) in input {
-            let start = index * width;
-            for (unit, &weight) in hidden[..width]
-                .iter_mut()
-                .zip(&self.weights[start..start + width])
-            {
-                *unit += value * weight;
+    fn forward(&self, layout: &Layout, input: &[(usize, f32)]) -> Result<Forward> {
+        let hidden_count = layout.layers.len() - 1;
+        let mut states: Vec<LayerState> = Vec::new();
+        states.try_reserve_exact(hidden_count).context("memory")?;
+        for layer in &layout.layers[..hidden_count] {
+            let mut activated = copy_values(&self.weights[layer.bias..layer.bias + layer.output])?;
+            if layer.input_major {
+                // Preserve the sparse input-major summation order of legacy models.
+                for &(index, value) in input {
+                    ensure!(index < layer.input, "Input feature out of range");
+                    let start = layer.weights + index * layer.output;
+                    for (unit, &weight) in activated
+                        .iter_mut()
+                        .zip(&self.weights[start..start + layer.output])
+                    {
+                        *unit += value * weight;
+                    }
+                }
+            } else {
+                let previous = states.last().unwrap().values();
+                for (unit, value) in activated.iter_mut().enumerate() {
+                    let start = layer.weights + unit * layer.input;
+                    for (&x, &weight) in previous
+                        .iter()
+                        .zip(&self.weights[start..start + layer.input])
+                    {
+                        *value += x * weight;
+                    }
+                }
             }
+            ensure!(
+                activated.iter().all(|value| value.is_finite()),
+                "Nonfinite hidden projection"
+            );
+            let activation = layer.activation.unwrap();
+            for unit in &mut activated {
+                *unit = activation.apply(*unit);
+            }
+            let residual_output = if layer.residual {
+                let mut output = copy_values(&activated)?;
+                for (unit, &previous) in output.iter_mut().zip(states.last().unwrap().values()) {
+                    *unit += previous;
+                }
+                ensure!(
+                    output.iter().all(|value| value.is_finite()),
+                    "Nonfinite residual output"
+                );
+                Some(output)
+            } else {
+                None
+            };
+            states.push(LayerState {
+                activated,
+                residual_output,
+            });
         }
-        for unit in &mut hidden[..width] {
-            *unit = unit.tanh();
-        }
-        let classes = self.labels.len();
+        let output = layout.layers.last().unwrap();
+        let hidden = states.last().unwrap().values();
         let mut scores = [0.0; MAX_LABELS];
-        for (class, score) in scores[..classes].iter_mut().enumerate() {
-            *score = self.weights[layout.output_bias + class];
-            let start = layout.output_weights + class * width;
-            for (&unit, &weight) in hidden[..width]
+        for (class, score) in scores[..output.output].iter_mut().enumerate() {
+            *score = self.weights[output.bias + class];
+            let start = output.weights + class * output.input;
+            for (&unit, &weight) in hidden
                 .iter()
-                .zip(&self.weights[start..start + width])
+                .zip(&self.weights[start..start + output.input])
             {
                 *score += unit * weight;
             }
         }
-        self.complete_forward(hidden, scores)
+        ensure!(
+            scores[..output.output]
+                .iter()
+                .all(|value| value.is_finite()),
+            "Nonfinite output projection"
+        );
+        Ok(self.complete_forward(states, scores))
     }
 
-    fn complete_forward(&self, hidden: [f32; MAX_WIDTH], scores: [f32; MAX_LABELS]) -> Forward {
+    fn complete_forward(&self, states: Vec<LayerState>, scores: [f32; MAX_LABELS]) -> Forward {
         let classes = self.labels.len();
         let mut probabilities = [0.0; MAX_LABELS];
         let (max_score, log_sum) = if self.is_regression() {
@@ -665,7 +868,7 @@ impl Network {
             softmax(&scores[..classes], &mut probabilities[..classes])
         };
         Forward {
-            hidden,
+            states,
             scores,
             probabilities,
             max_score,
@@ -708,7 +911,8 @@ impl Network {
         gradient: &mut [f32],
     ) -> f32 {
         let (loss, deltas) = self.loss_deltas(&data::Target::Class(target), forward);
-        self.accumulate_logits_gradient(layout, input, forward, &deltas, gradient);
+        self.accumulate_logits_gradient(layout, input, forward, &deltas, gradient)
+            .unwrap();
         loss
     }
 
@@ -719,27 +923,69 @@ impl Network {
         forward: &Forward,
         deltas: &[f32],
         gradient: &mut [f32],
-    ) {
-        let width = self.width;
-        let mut hidden_delta = [0.0; MAX_WIDTH];
-        for (class, &delta) in deltas[..self.labels.len()].iter().enumerate() {
-            gradient[layout.output_bias + class] += delta;
-            let start = layout.output_weights + class * width;
-            for (h, hidden_delta) in hidden_delta[..width].iter_mut().enumerate() {
-                gradient[start + h] += delta * forward.hidden[h];
+    ) -> Result<()> {
+        let hidden_count = layout.layers.len() - 1;
+        ensure!(
+            forward.states.len() == hidden_count,
+            "Hidden states required for CPU backpropagation"
+        );
+        ensure!(
+            gradient.len() == layout.params && deltas.len() >= self.labels.len(),
+            "Invalid gradient shape"
+        );
+        let output = layout.layers.last().unwrap();
+        let hidden = forward.states.last().unwrap().values();
+        let mut upstream = zeros(output.input)?;
+        // Output weight and hidden-delta accumulation retains the legacy order.
+        for (class, &delta) in deltas[..output.output].iter().enumerate() {
+            gradient[output.bias + class] += delta;
+            let start = output.weights + class * output.input;
+            for (h, hidden_delta) in upstream.iter_mut().enumerate() {
+                gradient[start + h] += delta * hidden[h];
                 *hidden_delta += delta * self.weights[start + h];
             }
         }
-        for (h, delta) in hidden_delta[..width].iter_mut().enumerate() {
-            *delta *= 1.0 - forward.hidden[h] * forward.hidden[h];
-            gradient[layout.hidden_bias + h] += *delta;
-        }
-        for &(index, value) in input {
-            let start = index * width;
-            for (h, &delta) in hidden_delta[..width].iter().enumerate() {
-                gradient[start + h] += value * delta;
+        for index in (0..hidden_count).rev() {
+            let layer = &layout.layers[index];
+            let state = &forward.states[index];
+            let activation = layer.activation.unwrap();
+            // The identity branch receives the upstream derivative before
+            // multiplying by the activation derivative of the transformed branch.
+            let mut prior = if index == 0 {
+                Vec::new()
+            } else if layer.residual {
+                copy_values(&upstream)?
+            } else {
+                zeros(layer.input)?
+            };
+            for (h, delta) in upstream.iter_mut().enumerate() {
+                *delta *= activation.derivative(state.activated[h]);
+                gradient[layer.bias + h] += *delta;
             }
+            ensure!(
+                upstream.iter().all(|delta| delta.is_finite()),
+                "Nonfinite hidden gradient"
+            );
+            if layer.input_major {
+                for &(feature, value) in input {
+                    let start = layer.weights + feature * layer.output;
+                    for (h, &delta) in upstream.iter().enumerate() {
+                        gradient[start + h] += value * delta;
+                    }
+                }
+            } else {
+                let previous = forward.states[index - 1].values();
+                for (unit, &delta) in upstream.iter().enumerate() {
+                    let start = layer.weights + unit * layer.input;
+                    for (i, prior_delta) in prior.iter_mut().enumerate() {
+                        gradient[start + i] += delta * previous[i];
+                        *prior_delta += delta * self.weights[start + i];
+                    }
+                }
+            }
+            upstream = prior;
         }
+        Ok(())
     }
 
     fn apply_gradient(&mut self, gradient: &[f32], count: usize, cfg: &Config) -> Result<()> {
@@ -789,7 +1035,7 @@ impl Network {
         } else {
             features(&self.kind, text)
         };
-        let forward = self.forward(&self.layout()?, &input);
+        let forward = self.forward(&self.layout()?, &input)?;
         Ok(forward.probabilities[..self.labels.len()].to_vec())
     }
 
@@ -797,7 +1043,7 @@ impl Network {
         self.validate()?;
         ensure!(self.is_signal(), "Model does not accept numeric signals");
         let input = data::signal_features(signals, &self.input_names)?;
-        let forward = self.forward(&self.layout()?, &input);
+        let forward = self.forward(&self.layout()?, &input)?;
         Ok(forward.probabilities[..self.labels.len()].to_vec())
     }
 
@@ -817,7 +1063,7 @@ impl Network {
         let mut words = Vec::new();
         for position in 0..max_tokens {
             let input = data::reply_input(text, &words, position);
-            let forward = self.forward(&layout, &input);
+            let forward = self.forward(&layout, &input)?;
             let index = forward.probabilities[..self.labels.len()]
                 .iter()
                 .enumerate()
@@ -1063,7 +1309,7 @@ mod tests {
         let model = Network::new("word", &dataset(), 11).unwrap();
         let layout = Layout::new(256, 2);
         let input = features("word", "red apple");
-        let forward = model.forward(&layout, &input);
+        let forward = model.forward(&layout, &input).unwrap();
         let mut gradient = vec![0.0; layout.params];
         let loss = model.accumulate_gradient(&layout, &input, 0, &forward, &mut gradient);
         let mut weights: Vec<f64> = model

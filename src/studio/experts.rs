@@ -3,15 +3,20 @@
 
 use super::{
     Files,
+    capacity::{self, Budget},
     request::{ExpertCommand, number, read_config, safe_pick, string},
 };
 use crate::{
     graph::Graph,
-    network::{Config, Network, Sample},
-    project::{Expert, MODEL_FILE_LIMIT, Project, example_data, read_json, write_json},
+    network::{Architecture, Config, ModelEstimate, Network, Sample},
+    project::{
+        Expert, MODEL_FILE_LIMIT, Project, check_memory, example_data, read_json,
+        write_json_limited,
+    },
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mutation {
@@ -25,8 +30,136 @@ pub(super) fn export(p: &Project, v: &Value, files: &dyn Files) -> Result<Value>
     let Some(file) = safe_pick(files, "expert", true)? else {
         return Ok(Value::Null);
     };
-    write_json(&file, &expert.model)?;
+    check_memory(
+        crate::system::available(),
+        expert.model.bytes().saturating_mul(2),
+    )?;
+    write_json_limited(&file, &expert.model, MODEL_FILE_LIMIT)?;
     Ok(json!(true))
+}
+
+struct Plan<'a> {
+    previous: Option<u32>,
+    kind: String,
+    data: Cow<'a, [Sample]>,
+    config: Config,
+    architecture: Architecture,
+    estimate: ModelEstimate,
+}
+
+fn plan<'a>(
+    p: &'a Project,
+    cmd: ExpertCommand,
+    v: &Value,
+    csv: Option<&'a [Sample]>,
+) -> Result<Plan<'a>> {
+    let previous = if cmd == ExpertCommand::Add {
+        None
+    } else {
+        Some(number(&v["id"])?)
+    };
+    let existing = previous.map(|id| p.by_id(id)).transpose()?;
+    let kind = if let Some(expert) = existing {
+        expert.model.kind.clone()
+    } else {
+        string(&v["kind"])?.to_owned()
+    };
+    let config = if cmd == ExpertCommand::Resume {
+        let expert = existing.context("missing_expert")?;
+        ensure!(expert.remaining > 0, "dataset");
+        expert.config.clone()
+    } else {
+        read_config(&v["config"])?
+    };
+    let data = if cmd == ExpertCommand::Resume {
+        Cow::Borrowed(existing.context("missing_expert")?.data.as_slice())
+    } else {
+        match string(&v["source"])? {
+            "csv" => Cow::Borrowed(csv.context("csv")?),
+            "example" => Cow::Owned(example_data(&kind).context("dataset")?),
+            "current" if existing.is_some() => {
+                Cow::Borrowed(existing.context("missing_expert")?.data.as_slice())
+            }
+            _ => bail!("dataset"),
+        }
+    };
+    let (architecture, estimate) = if let Some(expert) = existing {
+        let architecture = expert.model.architecture();
+        if !v["architecture"].is_null() {
+            ensure!(capacity::spec(v)? == architecture, "architecture_fixed");
+        }
+        let mut estimate = expert.model.estimate_model().context("model")?;
+        estimate.rows = expert.model.training_rows(&data).context("incompatible")?;
+        (architecture, estimate)
+    } else {
+        let architecture = capacity::spec(v)?;
+        // CSV/example parsing has already validated the dataset. At this
+        // stage a failed shape calculation is an invalid/excessive topology.
+        let estimate = Network::estimate(&kind, &data, &architecture).context("architecture")?;
+        (architecture, estimate)
+    };
+    Ok(Plan {
+        previous,
+        kind,
+        data,
+        config,
+        architecture,
+        estimate,
+    })
+}
+
+pub(super) fn estimate(p: &Project, v: &Value, csv: Option<&[Sample]>) -> Result<Value> {
+    let cmd = if v["id"].is_null() {
+        ExpertCommand::Add
+    } else {
+        ExpertCommand::Train
+    };
+    let plan = plan(p, cmd, v, csv)?;
+    let budget = Budget::new(p, plan.previous, &plan.data)?;
+    let admission = budget.evaluate(&plan.estimate, &plan.config, &v["device"], None)?;
+    let mut report = admission.report(&plan.architecture, &plan.estimate);
+    if plan.previous.is_none() {
+        report["suggested"] = json!(capacity::suggested(
+            &budget,
+            &plan.architecture,
+            &plan.estimate,
+            &plan.config,
+            &v["device"],
+            admission.gpu_report()
+        ));
+    }
+    Ok(report)
+}
+
+/// Called before cloning the project and allocating any new parameter arrays.
+pub(super) fn admit_training(
+    p: &Project,
+    cmd: ExpertCommand,
+    v: &Value,
+    csv: Option<&[Sample]>,
+) -> Result<()> {
+    if matches!(
+        cmd,
+        ExpertCommand::Add | ExpertCommand::Train | ExpertCommand::Resume
+    ) {
+        let plan = plan(p, cmd, v, csv)?;
+        let cpu_only = !crate::network::Trainer::prefers_gpu(
+            &v["device"],
+            plan.estimate.rows,
+            plan.estimate.params,
+        )?;
+        let unavailable =
+            json!({"available":false,"adapter":null,"freeBytes":null,"budgetBytes":null});
+        Budget::new(p, plan.previous, &plan.data)?
+            .evaluate(
+                &plan.estimate,
+                &plan.config,
+                &v["device"],
+                cpu_only.then_some(&unavailable),
+            )?
+            .admit()?;
+    }
+    Ok(())
 }
 
 pub(super) fn apply(
@@ -111,32 +244,26 @@ pub(super) fn apply(
         }
         ExpertCommand::Resume => return Ok(Mutation::Train(number(&v["id"])?)),
         ExpertCommand::Add | ExpertCommand::Train => {
-            let config = read_config(&v["config"])?;
-            let kind = if cmd == ExpertCommand::Add {
-                string(&v["kind"])?
-            } else {
-                &p.by_id(number(&v["id"])?)?.model.kind
-            };
-            let data = match string(&v["source"])? {
-                "csv" => csv.context("csv")?.to_vec(),
-                "example" => example_data(kind).context("dataset")?,
-                "current" if cmd == ExpertCommand::Train => {
-                    p.by_id(number(&v["id"])?)?.data.clone()
-                }
-                _ => bail!("dataset"),
-            };
+            let plan = plan(p, cmd, v, csv)?;
+            let data = plan.data.into_owned();
+            let config = plan.config;
             let remaining = config.epochs;
             let id = if cmd == ExpertCommand::Add {
                 let id = p.next_id()?;
                 let name = string(&v["name"])?.trim().to_string();
-                let width = if v["width"].is_null() {
-                    32
-                } else {
-                    number(&v["width"])? as usize
-                };
-                ensure!(matches!(width, 32 | 64 | 128 | 256), "config");
-                let model = Network::new_sized(kind, &data, 41 + u64::from(id), width)
-                    .context("dataset")?;
+                let model = Network::new_architecture(
+                    &plan.kind,
+                    &data,
+                    41 + u64::from(id),
+                    plan.architecture,
+                )
+                .map_err(|error| {
+                    if error.to_string() == "memory" {
+                        error
+                    } else {
+                        error.context("architecture")
+                    }
+                })?;
                 p.experts.push(Expert {
                     id,
                     name,
@@ -153,7 +280,6 @@ pub(super) fn apply(
                     .iter_mut()
                     .find(|e| e.id == id)
                     .context("missing_expert")?;
-                e.model.validate_samples(&data).context("incompatible")?;
                 e.data = data;
                 e.config = config;
                 e.remaining = remaining;
