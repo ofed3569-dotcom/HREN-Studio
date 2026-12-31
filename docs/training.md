@@ -1,9 +1,6 @@
-# Training a text classifier
+# Training independent experts
 
-HREN Studio trains a small supervised neural network using labeled text. Each model
-predicts one of the classes present in its initial training dataset. It uses
-hashed text features, one fully connected hidden layer and a softmax output layer.
-Training and prediction run locally. Classifier inference uses the CPU.
+Studio trains small supervised neural networks. The model family includes text and signal classifiers, bounded numerical regressors and learned short-response generators. Each expert owns its dataset, weights, architecture, random state and optimizer. Graphs connect the named numerical fields or text that experts produce. Training and prediction run locally. Graph inference uses the CPU.
 
 ## Training device
 
@@ -11,17 +8,19 @@ Choose **Auto**, **CPU** or **GPU** in **Settings → Training device**, or chan
 
 | Mode | Selection |
 |---|---|
-| Auto | Use CPU for fewer than 1,024 rows. For larger sets, try a compatible hardware adapter and use CPU if one cannot be initialized. |
+| Auto | Estimate training work from effective examples per epoch times trainable parameters. For fewer than 8,388,608 estimated operations, use CPU. Otherwise try a compatible hardware adapter; use CPU if initialization fails. |
 | CPU | Use the Rust reference implementation for every batch. |
 | GPU | Use DirectCompute on a hardware Direct3D 11 adapter at feature level 11.0 or above. The default profile and small demos are supported. |
 
-The GPU button is disabled if the hardware probe fails. Studio tries hardware adapters in descending order of dedicated memory. A failed manual GPU request returns an error. If a running job loses its device, Studio discards the candidate and preserves the previous model. Reopen the last independent checkpoint or retry on CPU. When a GPU preference can no longer be restored on startup, the app announces the switch to Auto.
+The GPU button is disabled if the hardware probe fails. Studio enumerates physical adapters through DXGI. It ranks them by available local video-memory budget when reported, with dedicated capacity as a fallback. Integrated adapters with shared memory are eligible. The hardware path requires Direct3D feature level 11.0 and Shader Model 5 compute support. It is independent of GPU vendor and CUDA compute capability. A failed manual GPU request returns an error. If a running job loses its device, Studio discards the candidate and preserves the previous model. Reopen the last independent checkpoint or retry on CPU. When a GPU preference can no longer be restored on startup, the app announces the switch to Auto.
 
-The GPU computes the input projection, hidden activation, output projection and backpropagated parameter gradients. Rust prepares the features, computes the loss and output derivatives, and updates the weights and optimizer state on the CPU. The model uses FP32. Transfers and device initialization can make small jobs slower on GPU. The Auto threshold is a heuristic, not a measured break-even point. Rounding can differ between devices. The optional external language model worker has a separate CUDA setting.
+The GPU computes the input projection, hidden activation, output projection and backpropagated parameter gradients. Rust prepares the features, computes the loss and output derivatives, and updates the weights and optimizer state on the CPU. The model uses FP32. Transfers and device initialization can make small jobs slower on GPU. The Auto threshold is a heuristic. Actual device performance depends on model capacity, batch size and the adapter. Rounding can differ between devices. The optional external language model worker has a separate CUDA setting.
 
-The running job reports the actual device. When supported, VRAM is the process’s local segment usage on that adapter, sampled through DXGI. The compute buffer counter reports the size of the GPU work buffer. The readback buffer has the same size in staging memory. These numbers measure different things and must not be added together. The driver releases the device resources after the job. See the [hardware tests](verification.md#cpu-and-gpu-training).
+The running job reports the actual device. When supported, the GPU memory measurement is the process’s local segment usage on that adapter, sampled through DXGI. On integrated GPUs this can include shared system memory. The work buffer is 2,887,700 bytes, and a staging buffer of the same size is allocated per training job. The compute buffer counter reports the size of the GPU work buffer. The readback buffer has the same size in staging memory. These numbers measure different things and must not be added together. The driver releases the device resources after the job. See the [hardware tests](verification.md#cpu-and-gpu-training).
 
-## Dataset format
+## Dataset formats
+
+### Text classifiers
 
 Import a UTF-8 CSV file with the header `text,label`. Each subsequent row contains
 one text and its class label. An example file follows.
@@ -46,6 +45,42 @@ training with new data, use the labels already defined by the model. Include
 representative examples of each class and reserve separate labeled examples for
 evaluation.
 
+### Named numerical experts
+
+Choose **Signal regression** and use one or more `in:FIELD` and `out:FIELD` columns. Values are finite numbers in [-1, 1]. Normalize quantities from the original application before training and inference, and use the same scale consistently.
+
+```csv
+in:load,in:ambient,out:heat
+0.0,0.0,0.0
+0.5,0.3,0.342
+-0.5,0.1,-0.218
+```
+
+Choose **Signal classifier** for numerical inputs with a categorical target. The input columns are followed by `label`. They are normalized in the same way.
+
+```csv
+in:heat,in:budget,label
+-0.4,0.5,normal
+0.7,-0.4,priority
+```
+
+Signal field and signal-classifier class names are case-sensitive and sorted to form the input and output contracts. They may contain up to 64 UTF-8 bytes and must be unique within the input or output namespace. A name can be both an input and an output (for example the previous and next value of a state). The name `text` is reserved for the text channel. Up to 64 numerical inputs and 64 numerical outputs are supported. Continue training with the same input fields and compatible targets.
+
+### Learned short text responses
+
+Choose **Text generator** and supply UTF-8 pairs.
+
+```csv
+text,response
+delivery,check tracking
+billing,review invoice
+returns,request return
+```
+
+The expert builds a vocabulary from the response words plus a reserved end token. For training, a pair with \(n\) response words provides \(n+1\) next-token examples, including the end token. The model reads hashed prompt words, the previous three output words and the output position. Greedy decoding stops at the end token or the 64-token cap. The maximum vocabulary is 256 tokens including the end token. Continuing training requires words present in the existing vocabulary. Words are split on whitespace. The small model can learn mappings on suitable examples and can emit incorrect, incomplete or empty responses on new prompts.
+
+All four dataset formats support CSV quoting. To build a typed network from these models, see [hierarchical and recurrent flows](hren-flow.md).
+
 ## Feature types
 
 | Kind | Input size | Features |
@@ -53,6 +88,8 @@ evaluation.
 | Word | 256 | Counts of lowercase alphanumeric word tokens |
 | Char | 256 | Counts of character sequences of length 2–4 within words, including word boundaries |
 | Hybrid | 512 | Word and character features in separate, equally weighted channels |
+| Signal / Signal classifier | 1–64 | Named normalized values |
+| Text generator | 512 | Prompt words and hashed autoregressive context |
 
 Tokenization uses Unicode alphanumeric characters and Unicode lowercase
 conversion. Character sequences therefore work with Cyrillic and Latin text.
@@ -71,9 +108,7 @@ Hybrid combines both at the cost of more parameters.
 ## Network and training settings
 
 With input vector \(x\), the hidden layer computes \(h = \tanh(W_1x+b_1)\) and
-the output logits are \(z = W_2h+b_2\). The hidden layer has 32 units. If \(D\)
-is the input size and \(C\) the number of labels, the model has
-\(32D + 32 + 32C + C\) trainable parameters.
+the output logits are \(z = W_2h+b_2\). At creation, choose hidden width \(H=32,64,128\) or \(256\). If \(D\) is the input size and \(C\) the output size, the total trainable parameter count is \(HD+H+HC+C\). The following table uses width 32.
 
 | Kind | Parameters (2 labels) | Parameters (64 labels) |
 |---|---:|---:|
@@ -82,10 +117,7 @@ is the input size and \(C\) the number of labels, the model has
 
 Weights start from a seeded uniform distribution using the Xavier bounds for
 each layer. Biases start at zero. Softmax probabilities are computed after
-subtracting the largest logit. Training minimizes categorical cross-entropy
-with gradients propagated through both layers. The reported epoch loss is
-the mean cross-entropy for the training examples at the time each example was
-processed. It reflects the training trajectory within that epoch. Evaluate
+subtracting the largest logit. Classification and next-token training minimize categorical cross-entropy. Signal regression uses a bounded output \(\hat y=\tanh(z)\) and minimizes mean squared error across its output fields. Its derivative with respect to output logit \(z_j\) is \(2(\hat y_j-y_j)(1-\hat y_j^2)/C\). Both losses backpropagate through both layers. The reported epoch loss is the mean objective value for the examples at the time each was processed. It reflects the training trajectory within that epoch. Evaluate
 predictions on held-out examples to estimate generalization performance.
 
 | Setting | Meaning |
@@ -124,8 +156,7 @@ Continuing a saved model with the same executable, machine, floating-point
 environment, dataset order and training settings preserves the training
 sequence. SGD has no momentum state. If an optimizer is changed to SGD and then
 back to Adam, Adam continues from the previously saved moments and update count.
-The model's existing feature type and labels determine its architecture
-throughout continued training.
+The model's stored kind, hidden width, input fields and labels or vocabulary determine its architecture throughout continued training. New models can be configured at different widths without changing the existing experts.
 
 The parameter-memory estimate counts the three stored 32-bit floating-point
 arrays for weights and biases, first moments, and second moments. JSON file size and
@@ -139,9 +170,18 @@ working memory during training vary.
 | Combined text and label bytes | 16 MiB |
 | CSV size | 36 MiB |
 | Combined training rows in a project after JSON escaping | 20 MiB |
-| Project file size | 64 MiB |
+| Project file size | 256 MiB, subject to conservative storage and memory admission |
+| Expert model file | 32 MiB |
+| Hidden width | 32, 64, 128, 256 |
+| Numerical fields | 64 inputs and 64 outputs |
+| Generator vocabulary | 256 tokens including EOS |
+| Words in a response | 1–64 in training, up to 64 in generation |
+| Expanded next-token samples | 20,000 |
+| Graph experts | Up to 24 |
+| Flow | 96 nodes, 256 edges, 1–16 rounds; memory requires at least two |
 | Text per sample or prediction | 16 KiB |
-| Label | 128 UTF-8 bytes |
+| Text-classifier label or reply token | 128 UTF-8 bytes |
+| Signal field or signal-classifier label | 64 UTF-8 bytes |
 | Distinct labels | 2–64 for a classifier |
 | Epochs per training request | 1–1,000 |
 | Total epochs per model | 100,000 |
@@ -166,6 +206,8 @@ Studio pools the attached examples of these experts. It counts an identical text
 The operation runs on a private candidate. Canceling a joint run discards its changes. Independent training keeps its separate stop-and-resume behavior. A project stores one learned gate. A different group requires removal of saved variants that still depend on the old gate. The application rejects a mismatched gate. A later independent update may change the mixture's behavior even if the gate is unchanged.
 
 ## Measure a graph on new data
+
+See [flow evaluation](hren-flow.md#compare-systems-fairly) for numerical signal and text graphs. For the original classifier ensemble, use these steps.
 
 1. Save up to six graphs from **Builder → Variants**. Switch between them or undo a graph change without changing the model weights.
 2. Select **Current graph** in Playground. Open **Evaluate a test set**. Choose the [24 demo examples](../assets/helpdesk-test.csv) for the help desk labels, or open a separate UTF-8 CSV with `text,label`.

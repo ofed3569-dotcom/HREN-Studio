@@ -10,7 +10,7 @@ Start PowerShell 7 at the repository root. Use an x64 Windows host toolchain. Th
 ./scripts/check-windows.ps1 -ExpectedAbi gnu -Smoke -Preview
 ```
 
-This runs formatting checks, Clippy, debug and release tests, a release build and Windows resource checks. The optional `-Smoke` flag starts Studio with a temporary profile and checks that the renderer responds. The optional `-Preview` flag checks 22 application frames at 1366×768 with 150% WebView zoom. It builds an instrumented executable separately and verifies that the standard release executable is restored. On an MSVC host, use `-ExpectedAbi msvc` with the C++ build tools and Windows SDK installed. The release executable is in the Cargo target directory under `release/hren-studio.exe`.
+This runs formatting checks, Clippy, debug and release tests, a release build and Windows resource checks. The optional `-Smoke` flag starts Studio with a temporary profile and checks that the renderer responds. The optional `-Preview` flag checks 33 application frames at 1366×768 with 150% WebView zoom. It builds an instrumented executable separately and verifies that the standard release executable is restored. On an MSVC host, use `-ExpectedAbi msvc` with the C++ build tools and Windows SDK installed. The release executable is in the Cargo target directory under `release/hren-studio.exe`.
 
 ### Manual build
 
@@ -71,16 +71,16 @@ node tests/check-ui.cjs
 cargo run --locked --release --example measure
 ```
 
-The Node command checks syntax, desktop routes, the five graph templates, the view model and the dependency and license inventory. The benchmark trains the demo, checks six illustrative messages and measures 500 executions. It also compares the gate and mean on 24 separate examples and runs the local reply generator twice. See [verification](verification.md) for the scope of the checks.
+The Node command checks syntax, desktop routes, the five graph templates, the view model and the dependency and license inventory. The benchmark trains the original classifier demo, checks six illustrative messages and measures 500 executions. Integration tests train the new heterogeneous expert networks, check recurrence and evaluate separate datasets. It also compares the gate and mean on 24 separate examples and runs the local reply generator twice. See [verification](verification.md) for the scope of the checks.
 
 ### Build the release packages
 
 Use a clean Git checkout on the Windows GNU host. Install Git, PowerShell 7, Node.js 24 and the Rust components listed above. The MSI build also uses the x64 .NET Framework 4.8 C# compiler, Windows Installer automation, MakeCab and Expand. The C# helper handles the installation identity. Neither the portable distribution nor the training engine uses it. Choose a new directory for both ZIPs, the MSI and the checksums.
 
 ```powershell
-./scripts/package-windows.ps1 -OutputDirectory ./dist/0.1.0 -Smoke -Preview
-./scripts/verify-release.ps1 -Directory ./dist/0.1.0
-Get-ChildItem ./dist/0.1.0 -Include *.zip,*.msi -File -Recurse | Get-FileHash -Algorithm SHA256
+./scripts/package-windows.ps1 -OutputDirectory ./dist/0.2.0 -Smoke -Preview
+./scripts/verify-release.ps1 -Directory ./dist/0.2.0
+Get-ChildItem ./dist/0.2.0 -Include *.zip,*.msi -File -Recurse | Get-FileHash -Algorithm SHA256
 ```
 
 The script runs the checks, exports the committed source tree and copies an explicit list of runtime files, instructions and notices into the Windows archive. It refuses to overwrite a previous output directory. Compare the digests with `SHA256SUMS.txt`. Inspect the archive contents, try the extracted program, and build the extracted sources separately. ZIP timestamps may differ between runs.
@@ -92,11 +92,13 @@ The verification script checks both ZIPs against the current commit. It also che
 Use a clean Windows profile and a package you built and verified yourself. This test installs the current-user application, checks key policy and certificate possession, starts the installed renderer, repairs it and checks for cleanup after removal. It refuses to overwrite an existing installation or log directory. Keep verbose logs private.
 
 ```powershell
-$msi = './dist/0.1.0/HREN-Studio-0.1.0-win64.msi'
+$msi = './dist/0.2.0/HREN-Studio-0.2.0-win64.msi'
 $digest = (Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash
 $logs = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 ./scripts/test-msi.ps1 -Path $msi -ExpectedSha256 $digest -LogDirectory $logs
 ```
+
+To exercise a major upgrade, supply `-PreviousPath` and `-PreviousSha256` for a trusted, locally verified older Studio MSI. The optional test installs that package first and checks that the new version replaces its Windows Installer registration while retaining its valid local identity.
 
 See [installation and recovery](installation.md) and [hardware training checks](verification.md#cpu-and-gpu-training).
 

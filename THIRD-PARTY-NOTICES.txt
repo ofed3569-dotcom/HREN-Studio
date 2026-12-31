@@ -1,4 +1,4 @@
-HREN Studio 0.1.0
+HREN Studio 0.2.0
 Third-party notices for the Windows x64 GNU build
 
 These components retain their own license terms and copyright notices.

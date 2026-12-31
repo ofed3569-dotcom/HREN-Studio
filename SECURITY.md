@@ -1,6 +1,6 @@
 # Security and privacy
 
-Support is focused on the latest 0.1.x alpha. For a sensitive issue, use GitHub private vulnerability reporting if available or email [me@olegfed.ru](mailto:me@olegfed.ru) with the subject `HREN Studio security`. Start with a short description, affected version and steps that use synthetic data. Keep sensitive details out of public issues. No response deadline is guaranteed.
+Support is focused on the latest 0.2.x alpha. For a sensitive issue, use GitHub private vulnerability reporting if available or email [me@olegfed.ru](mailto:me@olegfed.ru) with the subject `HREN Studio security`. Start with a short description, affected version and steps that use synthetic data. Keep sensitive details out of public issues. No response deadline is guaranteed.
 
 Studio stores settings and recent project paths under the current Windows user profile. Session checkpoints contain the entire project. Checkpoints persist between restarts. Remove snapshots you no longer need from Home. Test CSVs are read for evaluation only. Session messages are kept in memory. Treat project files as private data. They include training texts, labels, optimizer state and model weights in readable JSON. Exporting a classifier excludes the texts, but trained weights and class names can still disclose information about the dataset.
 

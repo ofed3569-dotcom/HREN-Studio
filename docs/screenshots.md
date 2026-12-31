@@ -1,6 +1,30 @@
-# HREN Studio 0.1.0
+# HREN Studio 0.2.0
 
-These are application content frames from the Windows preview build. Native window borders are outside the captured area. The help desk examples use synthetic data.
+These are application content frames from the Windows preview build. Native window borders are outside the captured area. The numerical and help desk examples use synthetic data.
+
+## HREN networks
+
+![Numerical network with a selected memory node](media/network-builder.png)
+
+![Four independently trained numerical experts](media/network-experts.png)
+
+![Executed recurrent graph with active paths](media/network-active.png)
+
+![The recurrent graph in Russian and the light theme](media/network-ru.png)
+
+![Numerical input fields, result signals and the per-round trace](media/network-result.png)
+
+![Comparison of four and six rounds on the same test data](media/network-evaluation.png)
+
+![Two separately trained text generation experts connected in a chain](media/text-flow-builder.png)
+
+![The generated action and the intermediate text](media/text-flow-result.png)
+
+![Evaluation of the learned text flow](media/text-flow-evaluation.png)
+
+![Selectable model capacity and CPU/GPU training modes](media/signal-profile.png)
+
+![Creating a learned text expert with CSV pairs](media/reply-data.png)
 
 ## Home
 

@@ -1,6 +1,6 @@
 # License inventory
 
-This inventory covers the dependency versions recorded in `Cargo.lock` for HREN Studio 0.1.0. It records declared terms and the evidence checked on 30 December 2026. A package declaration alone does not establish that all rights for distributing the application or its binary have been cleared.
+This inventory covers the dependency versions recorded in `Cargo.lock` for HREN Studio 0.2.0. It records declared terms and the evidence checked on 30 December 2026. A package declaration alone does not establish that all rights for distributing the application or its binary have been cleared.
 
 ## Rust dependencies
 
@@ -60,6 +60,6 @@ The [copyright notice](../COPYRIGHT) identifies the copyright holder and the lic
 
 ### Distributing the Windows build
 
-Make `hren-studio-0.1.0-source.zip` available alongside `HREN-Studio-0.1.0-win64.zip` and `HREN-Studio-0.1.0-win64.msi` at no additional charge. Keep the corresponding source accessible while distributing the binary. Each Windows package includes [source directions](../SOURCE.txt), the copyright notice, license and [third-party notices](../THIRD-PARTY-NOTICES.txt). The source archive includes build scripts, instructions and the lockfile. See section 6(d) of the [GPL](../LICENSE).
+Make `hren-studio-0.2.0-source.zip` available alongside `HREN-Studio-0.2.0-win64.zip` and `HREN-Studio-0.2.0-win64.msi` at no additional charge. Keep the corresponding source accessible while distributing the binary. Each Windows package includes [source directions](../SOURCE.txt), the copyright notice, license and [third-party notices](../THIRD-PARTY-NOTICES.txt). The source archive includes build scripts, instructions and the lockfile. See section 6(d) of the [GPL](../LICENSE).
 
 To fetch the Windows dependency sources from the extracted source tree, run `cargo fetch --locked --target x86_64-pc-windows-gnu`. The [inventory](dependencies.csv) gives direct URLs and SHA-256 digests for individual source archives. Verify continued availability and provide a mirror if necessary. Keep separately installed runtimes and model files under their own terms.

@@ -1,88 +1,84 @@
+
 # HREN Studio
 
-**Build, train and connect AI experts on your own hardware.** A visual AI experimentation platform written in Rust.
+**Build, train and connect AI experts on your own hardware.** An open visual AI experimentation platform written in Rust.
 
-[Русский](README.ru.md) · [29-second demo](docs/media/demo.mp4) · [Build for Windows](docs/build.md) · [Test results](docs/verification.md)
+[Русский](README.ru.md) · [32-second HREN demo](docs/media/hren-demo.mp4) · [Website](https://ofed3569-dotcom.github.io/HREN-Studio/) · [Windows installation](docs/installation.md) · [Training guide](docs/training.md) · [Test results](docs/verification.md)
 
-![A real run of the help desk graph, with the three active classifiers and their connections highlighted](docs/media/builder.png)
+![An executed recurrent network with independently trained specialists and a memory node](docs/media/network-active.png)
 
-Start with one question. Does a classifier that looks at spelling agree with one that looks at whole words? Train both, connect them, then compare their predictions on the same message. The included project works offline. A CPU is enough.
+Train several small neural networks on separate datasets. Connect their text or named numerical outputs to other experts. Add a memory node to let the network refine a result over several rounds. The included demos run offline on a CPU or a compatible GPU.
 
-**v0.1.0 · Public Alpha** · **[GPLv3](LICENSE) + [Commercial License](COMMERCIAL.md)**
+**v0.2.0 · Public Alpha** · **[GPLv3](LICENSE) + [Commercial License](COMMERCIAL.md)**
 
-## Try it
+## First experiment
 
-1. Open HREN Studio and choose **Try Demo**. Three small networks train on [60 synthetic messages](assets/helpdesk.csv). Builder opens with their connections in place.
-2. Select **Test graph**. In Playground, choose **Keywords** under **Compare with** and click **Run test**.
-3. Try `Please send my invoice`. Compare the Billing scores and return to Builder to see which experts ran.
-4. Switch to **Templates → Routed**. Set the router keyword to `invoice`. Run the same message and then remove that word. Watch which expert becomes active.
+1. On Home choose **HREN network demo**. Four networks learn heat, energy budget, cooling and assessment from separate synthetic datasets.
+2. Select **Test graph**, then **Run test**. Inspect the final risk and margin values, and the signals passed between experts during six rounds.
+3. Open Builder and save a variant with fewer rounds. Evaluate both graphs on the separate test set in Playground.
+4. Try **Text flow demo** from Home. One independently trained text expert identifies the intent, and another generates an action from that text.
 
-[See the result screen](docs/media/playground.png) · [Compare configurations](docs/media/comparison.png) · [Follow the walkthrough](docs/demo.md)
+[Full walkthrough and datasets](docs/hren-flow.md) · [Numerical result](docs/media/network-result.png) · [Text result](docs/media/text-flow-result.png)
 
-## What you can build
+## Train your own experts
 
-- **Choose a device.** Train on the CPU or a Direct3D 11 GPU. Auto keeps small jobs on the CPU. [See how the modes work](docs/training.md#training-device).
-- **Independent classifiers.** Train on UTF-8 CSV using words, character sequences or both. Add, duplicate and retrain experts individually.
-- **Executable graphs.** Drag nodes, connect typed ports, undo edits, arrange a graph automatically or start with a template.
-- **Learned combinations.** Select the aggregator in a parallel graph and choose **Train mixture**. A small network learns how much weight to give each expert on each message.
-- **Repeatable experiments.** Save up to six graphs in **Variants**. Compare them on the [24 test messages](assets/helpdesk-test.csv) or your own CSV. Inspect accuracy, macro F1, per-class scores, timings and active parameters.
-- **Portable projects.** Save the graph, examples and training state. Choose a session checkpoint on Home to resume training or export one classifier without the training texts.
-- **A local desktop workspace.** English and Russian, dark and light themes, no required account or model download.
+| Expert | Receives | Produces |
+|---|---|---|
+| Text classifier | Text | Class probabilities |
+| Signal classifier | Named numbers | Class probabilities |
+| Signal regression | Named numbers | Named numbers |
+| Text generator | Text | Learned short response |
+
+Create a project, choose **Add Expert**, select the type, import a UTF-8 CSV and train. Choose a hidden width of 32, 64, 128 or 256 units, a training profile and a CPU/GPU mode. Attach experts to the graph and connect output field names to matching input fields. An expert can keep learning independently when other experts are already trained.
+
+- **Interacting networks.** Fan-in, hierarchical composition, named signal merging, text chains and recurrent feedback through explicit memory. Each request starts with zero memory and executes a bounded number of rounds.
+- **Ensembles and mixtures.** The original classifier templates remain available. Compare mean, voting, a keyword route and an optional jointly trained dense neural gate.
+- **Reproducible experiments.** Compare up to six graph variants on an independent test set. See accuracy and F1, numerical MAE/RMSE, or exact text matches for the selected task.
+- **Local workflow.** Export one expert or save a project with its model weights, optimizer state, graph and datasets. Recover a training checkpoint and continue on another supported device.
+- **Training devices.** CPU reference implementation and a hardware-only Direct3D 11 compute path. Auto considers dataset and model size and the GPU's memory budget. [Requirements and device selection](docs/training.md#training-device).
 
 ## Quick start
 
-On Windows 11 x64, choose one distribution and check its SHA-256 digest in `SHA256SUMS.txt`.
+On Windows 11 x64, choose one distribution and check its SHA-256 digest in the release's `SHA256SUMS.txt`.
 
-- **Installer** — run `HREN-Studio-0.1.0-win64.msi` and open HREN Studio from Start. Setup creates a local certificate for your Windows profile. [How the installation identity works](docs/installation.md).
-- **Portable** — extract `HREN-Studio-0.1.0-win64.zip`. Run `HREN-Studio.exe` next to `WebView2Loader.dll`. This option creates no certificate.
+- **Installer** — run `HREN-Studio-0.2.0-win64.msi` and open HREN Studio from Start. Setup creates a local certificate for your Windows profile. [How the installation identity works](docs/installation.md).
+- **Portable** — extract `HREN-Studio-0.2.0-win64.zip`. Run `HREN-Studio.exe` alongside `WebView2Loader.dll`.
 
-The installer and application are unsigned. The matching source archive is `hren-studio-0.1.0-source.zip`.
+The installer and application are unsigned. The matching source archive is `hren-studio-0.2.0-source.zip`.
 
-To build from source, install stable Rust with Clippy and rustfmt and the tools for your Windows target. In PowerShell 7 run the following from the repository root.
+To build from source, install stable Rust, Clippy, rustfmt and the tools for your Windows target. In PowerShell 7 run the following command at the repository root.
 
 ```powershell
 ./scripts/check-windows.ps1 -Smoke
 ```
 
-The script stages the GNU loader and tests startup. See the [build guide](docs/build.md) for manual steps. To train on your own data, follow [Create an expert](docs/experts.md).
+[Build guide](docs/build.md) · [Create an expert](docs/experts.md) · [Bilingual interface screenshots](docs/screenshots.md)
 
-### Requirements
+### Hardware
 
-The desktop target is Windows 11 x64 with the Microsoft Edge WebView2 Runtime. A CPU is sufficient for all bundled graphs. No GPU, CUDA toolkit, Python interpreter or PyTorch installation is required. The smallest supported display tested was 1366×768. A minimum RAM figure has not been established. The optional [language-model worker](docs/local-worker.md) has separate hardware and model requirements.
-
-## Choose a configuration
-
-| Template | How the prediction is made |
-|---|---|
-| Single expert | One classifier reads the text. |
-| Sequential | Each subsequent expert averages its own prediction with the previous one. |
-| Parallel ensemble | Average probabilities, count votes or train a neural gate. |
-| Routed | A keyword selects one of two branches. |
-| Hierarchical | A group of predictions feeds a second aggregator. |
+Windows 11 x64 and Microsoft Edge WebView2 Runtime. GPU training uses DirectCompute Shader Model 5.0 on a hardware adapter with Direct3D feature level 11.0 or above. NVIDIA, AMD and Intel adapters can be selected by the same hardware path when their drivers support these capabilities. The CPU path works without a dedicated GPU. Python, PyTorch, CUDA and model downloads are unnecessary for the included trainable experts. Hardware execution has been verified on one GTX 1050 Ti. See [measurements and remaining checks](docs/verification.md).
 
 ## Measured locally
 
-On a Ryzen 5 2600, creating and training all three demo networks took **28.41 ms**. Across 500 warm CPU calls, the median for the parallel graph was **0.118 ms** and the 95th percentile **0.192 ms**. With the same 60 messages the CPU trained faster than a GTX 1050 Ti. See the [direct comparison](docs/verification.md#cpu-and-gpu-training).
+Four independently trained numerical experts composed into a six-round graph achieved MAE **0.02589** and RMSE **0.03048** across two normalized output fields on 24 separately generated inputs. Both CPU and GPU training yielded nearly the same results. Two learned text experts chained together returned the expected action on all nine held-out sample messages. The original classification demo remains available, along with its recorded baseline and mixture results.
 
-The original mean ensemble and the jointly trained mixture both got **22 of 24** separate synthetic examples right (macro F1 **0.9165**). Joint training did not improve the score on this set. These measurements do not predict performance on real support tickets. [Reproduce the measurements](docs/verification.md).
+These are small, deterministic synthetic experiments. They demonstrate composition and execution. Quality on a new problem must be evaluated using suitable data.
 
 ## Architecture and limits
 
-HREN stands for *Hierarchical Recurrent Expert Network*. The editable graph in this release is acyclic. Its built-in models are two-layer text classifiers with a 32-unit hidden layer. The default graph combines independent predictions. A keyword router runs one branch. The optional dense mixture trains 2–8 parallel experts and a gate together, then runs every participating expert on each request. Graph variants share the latest weights. Save a separate project to keep a baseline. No operator merges weights or passes hidden states. Adding parameter counts does not establish model quality.
+HREN stands for *Hierarchical Recurrent Expert Network*. An expert is a small separately trainable neural network with a defined input and output contract. The flow executor moves actual values and text between experts, updates memory simultaneously between rounds and records a trace. The legacy ensemble executor retains its original probability semantics.
 
-The desktop uses MVVM. The Rust service owns the networks and project files. A separate view model handles commands, edits and results. The [CI workflow](.github/workflows/ci.yml) tests the engine on Linux and checks Windows GNU and MSVC builds.
+The core uses a configurable single hidden layer and FP32. Numerical inputs and outputs use the range [-1, 1]. Text generation is greedy next-word prediction with a vocabulary of up to 256 tokens and at most 64 generated tokens. These compact experts support controlled, supervised tasks. General-purpose language modeling, arbitrary external model training and hidden-state weight merging remain outside the built-in model family.
 
-A project holds up to 24 experts. Graph experts must use matching class labels. Import accepts the Studio classifier format. Choose **Help desk chat · demo** in Playground for brief replies about billing, delivery and returns. An offline next-word model uses the graph’s classification. It cannot access orders or remember earlier messages. Larger language models and multiple-choice inference require a separate compatible Rust worker and licensed model files.
+The app uses MVVM, has English and Russian interfaces and light and dark themes. Rust owns project state, training and graph evaluation. The view model owns desktop commands and rendering state. [Architecture](docs/architecture.md) · [Resource limits](docs/training.md#limits) · [Adding a module](docs/modules.md) · [CI](.github/workflows/ci.yml)
 
-[Architecture](docs/architecture.md) · [Training and limits](docs/training.md) · [Adding a module](docs/modules.md) · [Licenses](docs/licenses.md)
+## Participate
 
-## Next steps
-
-The [roadmap](ROADMAP.md) covers independent weight snapshots, evaluation exports and device testing. To report a problem, start with the bundled data and include the steps to reproduce it. Please read [Contributing](CONTRIBUTING.md) and [Security](SECURITY.md) before sharing files.
+Read the [roadmap](ROADMAP.md), [contribution guidance](CONTRIBUTING.md) and [security notes](SECURITY.md). Use synthetic or public data in issues. Report the task, selected device, model width, steps and expected result.
 
 ## License and contact
 
-Choose [GNU GPL version 3](LICENSE) for royalty-free use, including commercial use, under the GPL. For other distribution terms, such as shipping a closed-source modification, contact the copyright holder for a separate [commercial license](COMMERCIAL.md). The optional worker and external models are separate products. See [third-party notices](THIRD-PARTY-NOTICES.txt).
+Choose [GNU GPL version 3](LICENSE) for royalty-free use, including commercial use under its terms. A separate [commercial license](COMMERCIAL.md) may be agreed with the copyright holder. See [third-party notices](THIRD-PARTY-NOTICES.txt).
 
 [Copyright and contact](AUTHORS.md) · [me@olegfed.ru](mailto:me@olegfed.ru)
 

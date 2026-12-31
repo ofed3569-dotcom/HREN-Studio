@@ -1,4 +1,12 @@
-# A 29-second walkthrough
+# Demonstrations
+
+The main experiments in v0.2.0 are the [four-expert recurrent network and learned text chain](hren-flow.md). They can be trained directly from Home.
+
+[Watch the 32-second HREN demo](media/hren-demo.mp4). The silent montage holds ten application content frames captured by the running 0.2.0 preview. It shows the expert list, memory, numerical inputs and outputs, a comparison of rounds, the learned text chain and the training profile. The frame durations are editorial pauses and do not measure latency.
+
+The original classifier ensemble workflow also remains available.
+
+## A 29-second classifier walkthrough
 
 [Watch the local demo](media/demo.mp4) or [browse screenshots](screenshots.md). The silent clip uses 17 frames captured from the running Windows application. The frames are held for readability. The clip does not measure response times.
 
