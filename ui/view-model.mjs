@@ -19,6 +19,9 @@ export function expertDraft(expert) {
   };
 }
 
+const TRAINING_COMMANDS = new Set(['add', 'train', 'resume', 'trainMixture']);
+const TRAINING_DEVICES = new Set(['auto', 'cpu', 'gpu']);
+
 export class StudioViewModel {
   state = {recent: []};
   project = null;
@@ -39,10 +42,26 @@ export class StudioViewModel {
   #request;
   #pending = false;
   #training = null;
+  #trainingPreference;
 
-  constructor(request, busyMessage = () => 'busy') {
+  constructor(request, busyMessage = () => 'busy', trainingPreference = 'auto') {
     this.#request = request;
     this.busyMessage = busyMessage;
+    this.#trainingPreference = TRAINING_DEVICES.has(trainingPreference) ? trainingPreference : 'auto';
+  }
+
+  get trainingGpuAvailable() {
+    return typeof this.hw.trainingGpu === 'string' && this.hw.trainingGpu.trim().length > 0;
+  }
+
+  get trainingDevice() {
+    return this.#trainingPreference === 'gpu' && !this.trainingGpuAvailable ? 'auto' : this.#trainingPreference;
+  }
+
+  setTrainingDevice(device) {
+    if (!TRAINING_DEVICES.has(device) || (device === 'gpu' && !this.trainingGpuAvailable)) return false;
+    this.#trainingPreference = device;
+    return true;
   }
 
   async #exclusive(action) {
@@ -75,13 +94,15 @@ export class StudioViewModel {
 
   async detectHardware() {
     const {hardware, worker} = await this.#request('hardware');
-    this.hw = hardware;
+    this.hw = hardware || {};
     this.worker = worker;
+    if (this.#trainingPreference === 'gpu' && !this.trainingGpuAvailable) this.#trainingPreference = 'auto';
   }
 
   async load(command, args, initialText = '') {
     return this.#exclusive(async () => {
-      const state = await this.#request(command, args);
+      const payload = command === 'demo' ? {...args, device: this.trainingDevice} : args;
+      const state = await this.#request(command, payload);
       if (!state) return null;
       this.#adopt(state, ['demo','new','recover'].includes(command));
       this.text = initialText;
@@ -104,9 +125,12 @@ export class StudioViewModel {
 
   async editExpert(command, args) {
     return this.#exclusive(async () => {
-      if (['add','train','resume','trainMixture'].includes(command)) this.#training = {stopping:false};
+      const training = TRAINING_COMMANDS.has(command);
+      if (training) this.#training = {stopping:false};
       try {
-        const result = await this.#request(command, {...args, graph: this.project.graph});
+        const payload = {...args, graph: this.project.graph};
+        if (training) payload.device = this.trainingDevice;
+        const result = await this.#request(command, payload);
         if (result) this.#adopt(result, true);
         return result;
       } finally {

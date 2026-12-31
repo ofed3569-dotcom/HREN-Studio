@@ -111,6 +111,16 @@ dialog input,dialog select,dialog textarea{background:var(--bg)}
 .wizard-types small{display:block;margin-top:2px;white-space:normal;font-weight:400}
 .segments{display:flex;gap:7px;flex-wrap:wrap}
 .segments button{flex:1;font-size:13px;padding:8px}
+.device-picker{display:grid;gap:6px;min-width:0;flex:0 1 270px;width:100%;max-width:270px}
+.device-picker .segments{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+.device-picker .segments button{padding:7px 9px;white-space:nowrap}
+.device-picker small{line-height:1.35;overflow-wrap:anywhere}
+.settings .device-picker small{margin:0}
+.training-device-field{display:grid;gap:7px}
+.training-device-field>strong{font-size:13px;font-weight:600}
+.training-backend{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:9px 11px;border:1px solid var(--border);border-radius:8px;background:var(--surface);font-size:13px;min-width:0}
+.training-backend>span{color:var(--muted);flex-shrink:0}
+.training-backend>strong{min-width:0;text-align:right;font-size:13px}
 .metrics{display:flex;gap:17px;flex-wrap:wrap;color:var(--muted);font-size:13px}
 .metrics b{color:var(--text);font-variant-numeric:tabular-nums}
 progress{width:100%;height:8px;border:0;border-radius:4px;overflow:hidden;accent-color:var(--accent)}
@@ -161,3 +171,20 @@ progress::-webkit-progress-value{background:var(--accent)}
 .scrollTable td,.scrollTable th{padding:7px 5px;text-align:right;border-bottom:1px solid var(--border)}
 .scrollTable th{text-align:left;overflow-wrap:anywhere;min-width:44px}
 .scrollTable caption{text-align:left;color:var(--muted);padding:4px 0}
+
+/* Keep the primary action visible on narrow, scaled displays. */
+dialog[open]:has(.training-device-field){display:flex;flex-direction:column;max-height:94vh;overflow:hidden}
+dialog:has(.training-device-field) .body{min-height:0;overflow-y:auto;scrollbar-gutter:stable;padding:2px 6px 2px 2px;margin-inline:-2px -18px}
+dialog:has(.training-device-field) .foot{flex-shrink:0}
+@media(max-height:620px){
+  dialog[open]:has(.training-device-field){padding-block:13px;width:min(528px,94vw)}
+  dialog:has(.training-device-field) .body{margin-top:9px;gap:9px;margin-right:-14px}
+  dialog:has(.training-device-field) .two{gap:7px 12px}
+  dialog:has(.training-device-field) label.field{gap:3px}
+  dialog:has(.training-device-field) input,dialog:has(.training-device-field) select{padding-block:6px;min-height:32px}
+  dialog:has(.training-device-field) .foot{margin-top:9px}
+  .training-device-field .device-picker{max-width:none;gap:4px}
+  .training-device-field .segments{max-width:271px}
+  .training-device-field{gap:4px}
+  .training-expert{display:none}
+}

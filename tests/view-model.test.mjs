@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import {StudioViewModel, expertDraft, preset} from '../ui/view-model.mjs';
 import {createDesktopApi} from '../ui/desktop-api.mjs';
 import {createViews} from '../ui/views.mjs';
+import {errorMessage} from '../ui/messages.mjs';
 
 const project = () => ({
   project: {name: 'Inbox', graph: {nodes:[{id:1}], edges:[]}, experts: []}, recent: []
@@ -233,4 +234,107 @@ test('built-in replies use the active graph without entering the external chat h
   assert.deepEqual(vm.chat,[]);
   vm.setGraph({nodes:[],edges:[]});
   assert.equal(vm.replies.length,0);
+});
+
+test('training device defaults to Auto and restores a persisted mode only on compatible hardware', async () => {
+  const hardware = name=>({hardware:{trainingGpu:name},worker:{ready:false}});
+  const unsupported = new StudioViewModel(()=>hardware(null));
+  assert.equal(unsupported.trainingDevice,'auto');
+  assert.equal(unsupported.trainingGpuAvailable,false);
+  assert.equal(unsupported.setTrainingDevice('gpu'),false);
+  assert.equal(unsupported.setTrainingDevice('invalid'),false);
+  assert.equal(unsupported.setTrainingDevice('cpu'),true);
+  assert.equal(unsupported.trainingDevice,'cpu');
+  await unsupported.detectHardware();
+  assert.equal(unsupported.trainingDevice,'cpu');
+
+  const unavailable = new StudioViewModel(()=>hardware(null), undefined, 'gpu');
+  await unavailable.detectHardware();
+  assert.equal(unavailable.trainingDevice,'auto');
+  const available = new StudioViewModel(()=>hardware('Test D3D11 Adapter'), undefined, 'gpu');
+  assert.equal(available.trainingDevice,'auto');
+  await available.detectHardware();
+  assert.equal(available.trainingGpuAvailable,true);
+  assert.equal(available.trainingDevice,'gpu');
+  assert.equal(available.setTrainingDevice('auto'),true);
+  assert.equal(available.trainingDevice,'auto');
+  assert.equal(available.setTrainingDevice('gpu'),true);
+  assert.equal(available.trainingDevice,'gpu');
+  const corrupt = new StudioViewModel(()=>hardware('Test'), undefined, 'cuda');
+  assert.equal(corrupt.trainingDevice,'auto');
+});
+
+test('all five training commands carry the selected device and preserve actual backend summaries', async () => {
+  const calls=[];
+  const actual={device:'gpu',adapter:'Test D3D11 Adapter',vram:123456,bufferBytes:4096};
+  const vm=new StudioViewModel(async(cmd,data)=>{
+    if(cmd==='hardware')return {hardware:{trainingGpu:'Test D3D11 Adapter'},worker:{}};
+    calls.push([cmd,data]);
+    if(cmd==='predict')return result();
+    if(cmd==='chat')return {};
+    return {...project(),training:actual};
+  });
+  await vm.detectHardware();
+  for(const mode of ['auto','cpu','gpu']){
+    assert(vm.setTrainingDevice(mode));
+    const offset=calls.length;
+    const demo=await vm.load('demo',{ru:true});
+    assert.deepEqual(demo.training,actual);
+    for(const cmd of ['add','train','resume','trainMixture']){
+      const trained=await vm.editExpert(cmd,{id:1,config:preset('fast')});
+      assert.deepEqual(trained.training,actual);
+      assert.deepEqual(vm.state.training,actual);
+    }
+    assert.deepEqual(calls.slice(offset).map(([cmd,payload])=>[cmd,payload.device]),[
+      ['demo',mode],['add',mode],['train',mode],['resume',mode],['trainMixture',mode]
+    ]);
+  }
+  await vm.editExpert('duplicate',{id:1});
+  await vm.predict('ordinary prediction');
+  await vm.sendMessage('test',[],()=>({a:'yes',meta:''}));
+  assert.deepEqual(calls.slice(-3).map(([cmd,data])=>[cmd,Object.hasOwn(data,'device')]),
+    [['duplicate',false],['predict',false],['chat',false]]);
+  assert.equal(calls.at(-1)[1].cuda,false);
+});
+
+test('training progress retains backend identity and reported memory without inference', async () => {
+  const job=deferred();
+  const actual={done:1,total:8,device:'gpu',adapter:'Test D3D11 Adapter',vram:0,bufferBytes:2064};
+  const vm=await model(cmd=>cmd==='trainMixture'?job.promise:actual);
+  const started=vm.editExpert('trainMixture',{});
+  assert.deepEqual(await vm.trainingProgress(),actual);
+  job.resolve({...project(),training:actual});
+  assert.deepEqual((await started).training,actual);
+  assert.equal(await vm.trainingProgress(),null);
+});
+
+test('device picker and actual summary are localized and omit unknown measurements', () => {
+  const makeViews=t=>createViews({
+    t,
+    button:(id,label,_icon,cls,attrs)=>`<button data-action="${id}" class="${cls}" ${attrs}>${label}</button>`,
+    esc:x=>String(x).replaceAll('<','&lt;').replaceAll('>','&gt;'),
+    bytes:value=>value+' B'
+  });
+  const en=makeViews((en,ru)=>en);
+  const ru=makeViews((en,ru)=>ru);
+  const unavailable={trainingDevice:'auto',trainingGpuAvailable:false,hw:{trainingGpu:null}};
+  assert.match(en.trainingPicker(unavailable),/data-action="device-auto"[^>]+aria-pressed="true"/);
+  assert.match(en.trainingPicker(unavailable),/data-action="device-gpu"[^>]+disabled/);
+  assert.match(ru.trainingPicker(unavailable),/Авто/);
+  assert.match(ru.trainingPicker(unavailable),/Совместимый GPU не обнаружен/);
+  const available={trainingDevice:'gpu',trainingGpuAvailable:true,hw:{trainingGpu:'<Test Card>'}};
+  assert.match(en.trainingPicker(available),/data-action="device-gpu"[^>]+aria-pressed="true"/);
+  assert.doesNotMatch(en.trainingPicker(available),/data-action="device-gpu"[^>]+disabled/);
+  assert.match(en.trainingPicker(available),/&lt;Test Card&gt;/);
+  assert.equal(en.trainingSummary(null),'');
+  assert.equal(en.trainingSummary({device:'auto',adapter:'Unconfirmed'}),'');
+  assert.equal(en.trainingSummary({device:'cpu',vram:null,bufferBytes:null}),'CPU');
+  assert.equal(en.trainingSummary({device:'gpu',adapter:'Test',vram:0,bufferBytes:64}),
+    'GPU · Test · VRAM 0 B · Compute buffers 64 B');
+  assert.equal(ru.trainingSummary({device:'gpu',adapter:'Test',vram:null,bufferBytes:64}),
+    'GPU · Test · Вычислительные буферы 64 B');
+  for(const code of ['gpu_unavailable','gpu_memory','gpu_failed','device']){
+    assert.notEqual(errorMessage(code,(en,ru)=>en),errorMessage('runtime',(en,ru)=>en));
+    assert.notEqual(errorMessage(code,(en,ru)=>ru),errorMessage('runtime',(en,ru)=>ru));
+  }
 });

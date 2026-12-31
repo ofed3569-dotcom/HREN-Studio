@@ -42,7 +42,7 @@ const pageNames=()=>({home:t('Home','Главная'),experts:t('Experts','Эк�
 
 const message=code=>errorMessage(code,t);
 const {rpc,readNotices}=createDesktopApi(message);
-const vm=new StudioViewModel(rpc,()=>message('busy'));
+const vm=new StudioViewModel(rpc,()=>message('busy'),localStorage.trainingDevice);
 const screens=createViews({t,icon,button,mini,opt,field,num,bytes,pct,esc,kindName});
 let page='home',cleanup=null,logs=[],blocking=false,notifyTimer;
 
@@ -62,9 +62,9 @@ function modal(title,html,foot='',step=''){
   dialog.scrollTop=0;
 }
 const cancel=()=>button('close',t('Cancel','Отмена'),'','ghost');
-function ask(msg,yes=t('Continue','Продолжить'),danger=false){
+function ask(msg,yes=t('Continue','Продолжить'),danger=false,details=''){
   return new Promise(resolve=>{
-    modal(msg,'',cancel()+button('approve',yes,'',danger?'danger':'primary'));
+    modal(msg,details,cancel()+button('approve',yes,'',danger?'danger':'primary'));
     dialog.addEventListener('close',()=>resolve(dialog.returnValue==='yes'),{once:true});
     dialog.returnValue='';
   });
@@ -104,6 +104,26 @@ function go(next){
 function home(){view.innerHTML=screens.home(vm)}
 function experts(){view.innerHTML=screens.experts(vm)}
 function settings(){view.innerHTML=screens.settings(vm,lang,theme)}
+function requestedDevice(){
+  const mode=screens.trainingDeviceName(vm.trainingDevice);
+  return vm.trainingDevice==='gpu' && vm.trainingGpuAvailable ? mode+' · '+vm.hw.trainingGpu : mode;
+}
+function updateTrainingPickers(){
+  for(const picker of document.querySelectorAll('[data-training-picker]')){
+    for(const choice of picker.querySelectorAll('button[data-action^="device-"]')){
+      const device=choice.dataset.action.slice(7), selected=device===vm.trainingDevice;
+      choice.classList.toggle('selected',selected);
+      choice.setAttribute('aria-pressed',String(selected));
+      choice.disabled=device==='gpu'&&!vm.trainingGpuAvailable;
+    }
+    picker.querySelector('[data-device-hint]').textContent=screens.trainingHint(vm);
+  }
+}
+function selectTrainingDevice(device){
+  if(!vm.setTrainingDevice(device))throw Error(message(device==='gpu'?'gpu_unavailable':'device'));
+  localStorage.trainingDevice=vm.trainingDevice;
+  updateTrainingPickers();
+}
 function playground(){
   if(!vm.project)vm.selectSystem('chat');
   view.innerHTML=screens.playground(vm);
@@ -112,11 +132,32 @@ function playground(){
 async function loadProject(cmd,args={}){
   if(cmd!=='new' && !(await discard()))return;
   const initial=cmd==='demo'?t('My package is late. Where is my order?','Где мой заказ? Доставка задерживается.'):'';
-  const s=await vm.load(cmd,{...args,ru:lang==='ru'},initial);
+  const demo=cmd==='demo';
+  let preparing=false,timer,s;
+  if(demo){
+    blocking=true;view.inert=true;
+    timer=setTimeout(()=>{
+      preparing=true;
+      modal(t('Training demo','Обучение демо'),`<progress></progress><div class="training-backend"><span>${t('Selected mode','Выбранный режим')}</span><strong class="break">${esc(requestedDevice())}</strong></div><p>${t('Preparing demo experts…','Подготовка демоэкспертов…')}</p>`);
+    },180);
+  }
+  try{
+    s=await vm.load(cmd,{...args,ru:lang==='ru'},initial);
+  }finally{
+    if(demo){
+      clearTimeout(timer);blocking=false;view.inert=false;
+      if(preparing)closeModal();
+    }
+  }
   if(!s)return;
   warnRecent(s);closeModal();
-  go(cmd==='demo'?'builder':'experts');
+  go(demo?'builder':'experts');
   log(t('Project opened','Проект открыт')+' · '+vm.project.name);
+  const actual=screens.trainingSummary(s.training);
+  if(demo&&actual){
+    const summary=t('Demo trained','Демо обучено')+' · '+actual;
+    log(summary);if(s.recent_ok!==false)notify(summary);
+  }
 }
 async function save(copy=false){
   if(!vm.project||blocking)return;
@@ -141,9 +182,10 @@ function builder(){
     saveVariant:async(name,graph)=>{const items=await vm.changeVariant(name,graph);header();return items},
     removeVariant:async name=>{const items=await vm.changeVariant(name);header();return items},
     trainMixture:async()=>{
-      if(await ask(t('Train the gate and update all connected experts for 8 epochs? Saved variants use the same weights. Save a project copy first to keep the current weights.',
-        'Обучить шлюз и обновить веса всех подключённых экспертов за 8 эпох? Варианты используют общие веса. Для сохранения прежних весов сначала сохраните копию проекта.'),
-        t('Train together','Обучить вместе')))await training('trainMixture',{});
+      if(await ask(t('Train the gate and update all connected experts for 8 epochs?',
+        'Обучить шлюз и обновить веса всех подключённых экспертов за 8 эпох?'),t('Train together','Обучить вместе'),false,
+        `<div class="training-backend"><span>${t('Selected mode','Выбранный режим')}</span><strong class="break">${esc(requestedDevice())}</strong></div>
+        <p>${t('Saved variants use the same weights. Save a project copy first to keep the current weights.','Варианты используют общие веса. Для сохранения прежних весов сначала сохраните копию проекта.')}</p>`))await training('trainMixture',{});
     },
     run:()=>{vm.selectSystem('graph');go('playground')},
     add:()=>{go('experts');wizard()},notify,confirm:ask});
@@ -178,7 +220,8 @@ function wizardView(n){
       <details><summary>${t('Advanced','Дополнительно')}</summary><div class="two">${input('accumulation',t('Batches per update','Пакетов на шаг'),1,1024)}${input('checkpoint',t('Save every N epochs','Сохранять через N эпох'),0,1000)}</div>
       <small>${t('0 disables periodic saves. Saves replace the checkpoint for this editing session.','0 отключает периодическую запись. Обновляется точка текущего сеанса проекта.')}</small></details>`:
       `<p>${t('Training epochs','Число эпох')} · ${c.epochs}</p>`}
-      <p class="small break">${esc(edit.name)} · CPU · FP32</p>`;
+      <div class="training-device-field"><strong>${t('Training device','Устройство обучения')}</strong>${screens.trainingPicker(vm)}</div>
+      <p class="small break training-expert">${esc(edit.name)}</p>`;
   }
   const back=step>(edit.id?2:1)?button('back',t('Back','Назад'),'','ghost'):cancel();
   const next=step===3?button('start',t('Start training','Начать обучение'),'play','primary'):button('next',t('Continue','Далее'),'next','primary');
@@ -205,7 +248,7 @@ async function training(cmd,args){
   const joint=cmd==='trainMixture';
   const title=joint?t('Neural mixture','Нейросетевая смесь'):args.name||vm.project.experts.find(e=>e.id===args.id)?.name;
   blocking=true;
-  modal(t('Training','Обучение')+' · '+title,`<progress id="progress"></progress><p id="stat">${t('Preparing data…','Подготовка данных…')}</p><div class="metrics" id="meters"></div>`,button('stop',joint?t('Cancel and discard updates','Отменить изменения'):t('Stop and save checkpoint','Остановить и сохранить')),t('Final step','Последний шаг'));
+  modal(t('Training','Обучение')+' · '+title,`<progress id="progress"></progress><div class="training-backend" aria-live="polite"><span id="backendLabel">${t('Selected mode','Выбранный режим')}</span><strong class="break" id="backendName">${esc(requestedDevice())}</strong></div><p id="stat">${t('Preparing data…','Подготовка данных…')}</p><div class="metrics" id="meters"></div>`,button('stop',joint?t('Cancel and discard updates','Отменить изменения'):t('Stop and save checkpoint','Остановить и сохранить')),t('Final step','Последний шаг'));
   let running=true;
   const clock=x=>x==null?'—':x.toFixed(2)+t(' s',' с');
   async function poll(){
@@ -215,23 +258,31 @@ async function training(cmd,args){
       if(p&&running){
         $('progress').max=p.total;$('progress').value=p.done;
         $('stat').textContent=`${p.done} / ${p.total} · ${t('Loss','Потери')} ${p.loss?.toFixed(6)??'—'}`;
-        $('meters').innerHTML=`<span>${t('Elapsed','Прошло')} <b>${clock(p.elapsed)}</b></span><span>${t('Remaining','Осталось')} <b>${clock(p.eta)}</b></span><span>RAM <b>${bytes(p.rss)}</b></span><span>VRAM <b>${t('CPU only','только CPU')}</b></span>`;
+        const actual=screens.trainingInfo(p);
+        if(actual){
+          const label=t('Actual device','Фактическое устройство');
+          if($('backendLabel').textContent!==label)$('backendLabel').textContent=label;
+          if($('backendName').textContent!==actual.backend)$('backendName').textContent=actual.backend;
+        }
+        $('meters').innerHTML=`<span>${t('Elapsed','Прошло')} <b>${clock(p.elapsed)}</b></span><span>${t('Remaining','Осталось')} <b>${clock(p.eta)}</b></span><span>RAM <b>${bytes(p.rss)}</b></span>${(actual?.memory||[]).map(({label,value})=>`<span>${esc(label)} <b>${esc(value)}</b></span>`).join('')}`;
       }
     }finally{if(running)setTimeout(()=>poll().catch(report),130)}
   }
   setTimeout(()=>poll().catch(report),80);
   try{
     const s=await vm.editExpert(cmd,args);
+    if(!s){closeModal();return}
     warnRecent(s);
+    const actual=screens.trainingSummary(s.training), deviceNote=actual?' · '+actual:'';
     if(joint){
       closeModal();
-      const msg=t('Mixture trained','Смесь обучена')+' · '+t('Loss','Потери')+' '+vm.project.mixture.loss.toFixed(5);
+      const msg=t('Mixture trained','Смесь обучена')+' · '+t('Loss','Потери')+' '+vm.project.mixture.loss.toFixed(5)+deviceNote;
       notify(msg);log(msg);return;
     }
     const e=cmd==='add'?vm.project.experts.at(-1):vm.project.experts.find(e=>e.id===args.id);
     const msg=s.stopped?t('Paused at a checkpoint','Остановлено с сохранением'):t('Training complete','Обучение завершено');
-    log(msg+' · '+e.name+' · '+t('Loss','Потери')+' '+(e.loss?.toFixed(6)??'—'));
-    notify(msg+' · '+e.name);closeModal();
+    log(msg+' · '+e.name+' · '+t('Loss','Потери')+' '+(e.loss?.toFixed(6)??'—')+deviceNote);
+    notify(msg+' · '+e.name+deviceNote);closeModal();
   }catch(e){
     if(!joint&&edit&&cmd!=='resume'){blocking=false;wizardView(3)}else closeModal();
     report(e)
@@ -337,6 +388,7 @@ async function act(action){
       break;
     }
     case 'profile':edit.profile=arg;if(arg!=='custom')edit.config=preset(arg);wizardView(3);break;
+    case 'device':selectTrainingDevice(arg);break;
     case 'next':
       if(step===1){
         edit.name=$('expertName').value.trim();
@@ -401,8 +453,17 @@ async function boot(){
   setTheme();
   await vm.initialize();
   go('home');
-  await vm.detectHardware();
+  // Wait for the adapter probe before a saved GPU preference can start a job.
+  blocking=true;view.inert=true;
+  try { await vm.detectHardware(); }
+  finally {blocking=false;view.inert=false}
+  if(localStorage.trainingDevice==='gpu'&&!vm.trainingGpuAvailable){
+    const changed=t('GPU unavailable. Training switched to Auto.', 'GPU недоступен. Выбран автоматический режим обучения.');
+    notify(changed);log(changed);
+  }
+  localStorage.trainingDevice=vm.trainingDevice;
   if(page==='settings')settings();
+  updateTrainingPickers();
   window.ipc.postMessage('ready');
   if(window.previewMode){
     const {runPreview}=await import('./preview.js');

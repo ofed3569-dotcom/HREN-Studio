@@ -26,12 +26,43 @@ export function createViews({t, icon, button, mini, opt, field, num, bytes, pct,
       ${rows?`<div class="expert-list">${rows}</div><div class="next">${button('go-builder',t('Open Builder','К конструктору'),'builder')}<small>${t('Connect trained experts or start from a template.','Соедините экспертов или выберите шаблон.')}</small></div>`:`<div class="center">${icon('experts')}<h2>${t('Train your first classifier','Обучите первый классификатор')}</h2><p>${t('Choose Add Expert to start with example messages or a CSV file with text and labels.','Нажмите «Добавить эксперта». Для начала подойдут готовые сообщения или CSV с текстами и метками.')}</p></div>`}
     </section>`;
   }
-  function settings({hw,worker,cuda}, lang, theme){
+  function trainingDeviceName(device) {
+    return device === 'auto' ? t('Auto', 'Авто') : device === 'cpu' ? 'CPU' : device === 'gpu' ? 'GPU' : '—';
+  }
+  function trainingHint({trainingDevice, hw, trainingGpuAvailable}) {
+    if (trainingDevice === 'cpu') return t('Always use the CPU.', 'Всегда использовать CPU.');
+    if (trainingDevice === 'gpu' && trainingGpuAvailable) return hw.trainingGpu;
+    return trainingGpuAvailable ?
+      t('GPU from 1,024 rows, CPU below','GPU от 1 024 строк, иначе CPU')+' · '+hw.trainingGpu :
+      t('No compatible training GPU detected. Auto uses CPU.','Совместимый GPU не обнаружен. Авто использует CPU.');
+  }
+  function trainingPicker(vm) {
+    return `<div class="device-picker" data-training-picker><div class="segments" role="group" aria-label="${t('Training device', 'Устройство обучения')}">
+      ${['auto','cpu','gpu'].map(device=>button('device-'+device,trainingDeviceName(device),'',vm.trainingDevice===device?'selected':'',
+        `aria-pressed="${vm.trainingDevice===device}" ${device==='gpu'&&!vm.trainingGpuAvailable?'disabled':''}`)).join('')}
+      </div><small data-device-hint>${esc(trainingHint(vm))}</small></div>`;
+  }
+  function trainingInfo(summary) {
+    if (!['cpu','gpu'].includes(summary?.device)) return null;
+    const backend = trainingDeviceName(summary.device) +
+      (summary.device==='gpu' && typeof summary.adapter==='string' && summary.adapter ? ' · '+summary.adapter : '');
+    const memory = [];
+    if (Number.isFinite(summary.vram) && summary.vram >= 0) memory.push({label:'VRAM', value:bytes(summary.vram)});
+    if (Number.isFinite(summary.bufferBytes) && summary.bufferBytes > 0)
+      memory.push({label:t('Compute buffers','Вычислительные буферы'), value:bytes(summary.bufferBytes)});
+    return {backend, memory};
+  }
+  function trainingSummary(summary) {
+    const info = trainingInfo(summary);
+    return info ? [info.backend, ...info.memory.map(({label,value})=>label+' '+value)].join(' · ') : '';
+  }
+  function settings(vm, lang, theme){
+    const {hw,worker,cuda}=vm;
     const item=(title,desc,html)=>`<section class="row between"><div><h3>${title}</h3><p>${desc}</p></div>${html}</section>`;
     return `<section class="page settings"><h1>${t('Settings','Настройки')}</h1>
       ${item(t('Language','Язык'),t('Interface language','Язык интерфейса'),`<select id="lang" aria-label="Language">${opt('en','English',lang==='en')}${opt('ru','Русский',lang==='ru')}</select>`)}
       ${item(t('Appearance','Оформление'),t('Window and canvas theme','Окно и рабочее поле'),`<select id="theme" aria-label="${t('Theme','Тема')}">${opt('dark',t('Dark','Тёмная'),theme==='dark')}${opt('light',t('Light','Светлая'),theme==='light')}</select>`)}
-      ${item(t('Local training','Локальное обучение'),t('Text classifiers run on the CPU.','Классификаторы текста работают на процессоре.'),'<strong>CPU · FP32</strong>')}
+      ${item(t('Training device','Устройство обучения'),t('For classifiers and joint mixture training.','Для обучения классификаторов и смеси.'),trainingPicker(vm))}
       <details><summary>${t('Advanced','Дополнительно')}</summary><div class="stack">
       <p>RAM · ${bytes(hw.ram)}<br>${(hw.gpus||[]).map(g=>esc(g.name)+' · '+bytes(g.bytes)).join('<br>')||t('No dedicated GPU detected','Дискретная видеокарта не обнаружена')}</p>
       ${worker.ready?`<div class="row wrap"><span>${t('Local text worker','Локальная генерация')}</span>${worker.cuda?`<label class="row"><input type="checkbox" id="cuda" ${cuda?'checked':''}>CUDA</label>`:'CPU'}${button('release',t('Unload models','Выгрузить модели'),'','',worker.loaded?'':'disabled')}</div>`:''}
@@ -103,5 +134,5 @@ export function createViews({t, icon, button, mini, opt, field, num, bytes, pct,
       </div>`;
   }
 
-  return {home, experts, settings, resultPanel, playground};
+  return {home, experts, settings, resultPanel, playground, trainingDeviceName, trainingHint, trainingPicker, trainingInfo, trainingSummary};
 }

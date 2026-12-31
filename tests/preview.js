@@ -26,14 +26,16 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
   }
   try{
     appearance('en','dark');go('home');
+    await act('device-auto');
+    check(vm.trainingDevice==='auto'&&localStorage.trainingDevice==='auto','Auto training preference');
     if(window.previewMode==='walkthrough'){
       // Timed captures come from the same renderer and commands as normal use.
       const show=async(name)=>{await frame(name)};
       await show('01-home');
-      await act('demo');await show('02-demo');
+      await act('demo');check(vm.state.training?.device==='cpu','Auto demo uses CPU');await show('02-demo');
       go('experts');await show('03-experts');
       await act('train-2');await show('04-data');
-      await act('next');await act('profile-balanced');await show('05-profile');
+      await act('next');await act('profile-balanced');check(dialog.querySelector('[data-action=device-auto]')?.getAttribute('aria-pressed')==='true','Profile Auto selected');await show('05-profile');
       await act('start');check(vm.project.experts[1].epochs===24,'Independent training');
       await show('06-trained');
       go('builder');window.canvasTest.action('auto');await show('07-graph');
@@ -53,6 +55,7 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
     await frame('home');
     await act('demo');
     check(vm.project.experts.length===3,'demo');
+    check(vm.state.training?.device==='cpu','Auto demo uses CPU');
     await frame('builder');
     check(!view.querySelector('.hb-run').disabled,'Graph validation');
     window.canvasTest.chooseNode(5);window.canvasTest.revealProperties();await frame('properties');
@@ -69,7 +72,15 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
     await frame('playground');
     go('builder');await frame('active');
     await save();check(!vm.dirty,'Save');
-    await act('go-settings');await frame('settings');
+    await act('go-settings');
+    const deviceButton=mode=>view.querySelector(`[data-action=device-${mode}]`);
+    check(deviceButton('auto')?.getAttribute('aria-pressed')==='true','Settings Auto selected');
+    check(deviceButton('gpu')?.disabled===!vm.trainingGpuAvailable,'GPU option follows hardware');
+    await act('device-cpu');
+    check(vm.trainingDevice==='cpu'&&localStorage.trainingDevice==='cpu'&&deviceButton('cpu')?.getAttribute('aria-pressed')==='true','CPU preference persists');
+    await act('device-auto');
+    check(vm.trainingDevice==='auto'&&localStorage.trainingDevice==='auto','Restore Auto');
+    await frame('settings');
     await act('about');
     check(dialog.open && dialog.textContent.includes('me@olegfed.ru'),'Copyright contact');
     check(dialog.querySelector('.terms')?.textContent==='GPLv3 + Commercial License','License options');
@@ -79,7 +90,14 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
     appearance('ru','light');go('builder');await frame('builder-ru');
     go('experts');await frame('experts-ru');
     await act('add');$('expertName').value='Поддержка';await frame('wizard-ru');
-    await act('next');await act('next');await act('profile-custom');await frame('custom-ru');closeModal();
+    await act('next');await act('next');await act('profile-custom');
+    const epochs=$('cfg-epochs'), oldEpochs=epochs.value;
+    epochs.value='17';await act('device-cpu');
+    check($('cfg-epochs')===epochs&&epochs.value==='17','Device selection preserves custom profile');
+    epochs.value=oldEpochs;await act('device-auto');await frame('custom-ru');
+    const startButton=dialog.querySelector('[data-action=start]').getBoundingClientRect();
+    check(startButton.bottom<=innerHeight && startButton.top>0,'Primary action visible at high zoom');
+    closeModal();
     go('playground');await frame('playground-ru');
     go('settings');await frame('settings-ru');
     await act('about');check(dialog.querySelector('.terms')?.textContent==='GPLv3 + коммерческая лицензия','Russian license options');await frame('about-ru');closeModal();
@@ -89,7 +107,9 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
     check(vm.project.experts.length===0,'New project');
     for(const [name,kind] of [['Words','word'],['Letters','char']]){
       await act('add');$('expertName').value=name;await act('kind-'+kind);await act('next');await act('next');
+      await act('device-'+(kind==='word'?'cpu':'auto'));
       await act('start');
+      check(vm.state.training?.device==='cpu','CPU training result '+kind);
       check(vm.project.experts.at(-1)?.name===name,'Train '+name);
     }
     go('builder');window.canvasTest.action('auto');check(vm.project.graph.nodes.length===5,'Connect scratch project');
@@ -110,9 +130,10 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
     window.canvasTest.action('variants');
     window.canvasTest.chooseNode(aggregate);
     const fit=window.canvasTest.trainMixture();
-    check(dialog.open,'Confirm joint training');
+    check(dialog.open&&dialog.textContent.includes('Auto'),'Confirm joint training mode');
     await act('approve');
     check(await fit && vm.project.mixture?.params>0,'Train neural gate');
+    check(vm.state.training?.device==='cpu','Joint Auto training result');
     check(vm.project.experts.every(e=>e.epochs===20),'Update participating experts');
     vm.selectSystem('graph');vm.setQuery('Please send my invoice');go('playground');await act('run');
     const weights=vm.output.result.trace.filter(s=>s.weight!=null).map(s=>s.weight);
@@ -137,6 +158,17 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
     $('cfg-epochs').value='1';$('cfg-checkpoint').value='1';await act('start');
     check(vm.state.checkpoints.length===1,'Project checkpoint');
     go('home');view.querySelector('details').open=true;await frame('checkpoints-ru');
+    if(vm.trainingGpuAvailable){
+      go('settings');await act('device-gpu');
+      check(vm.trainingDevice==='gpu'&&localStorage.trainingDevice==='gpu','GPU preference persists');
+      go('experts');await act('train-2');await act('next');await act('profile-fast');
+      await act('start');
+      const info=vm.state.training;
+      check(info.device==='gpu'&&info.adapter&&info.bufferBytes>0,'Actual GPU training');
+      check(vm.project.experts[1].epochs===25,'GPU expert epochs');
+      report.gpu={device:info.device,bufferBytes:info.bufferBytes};
+      go('settings');await act('device-auto');
+    }
     report.ok=true;
   }catch(e){report.error=e.message;report.at=String(e.stack).slice(0,500)}
   window.ipc.postMessage('report:'+JSON.stringify(report));
