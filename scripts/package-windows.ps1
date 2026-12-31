@@ -4,11 +4,47 @@
 [CmdletBinding()]
 param(
     [string]$OutputDirectory,
-    [switch]$Smoke
+    [switch]$Smoke,
+    [switch]$Preview,
+    [ValidatePattern('^[0-9a-fA-F]{40}$')][string]$SigningThumbprint,
+    [uri]$TimestampServer
 )
 
 $ErrorActionPreference = 'Stop'
 if ($OutputDirectory) { $OutputDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory) }
+if ($TimestampServer -and (!$SigningThumbprint -or !$TimestampServer.IsAbsoluteUri -or $TimestampServer.Scheme -ne 'https')) {
+    throw 'TimestampServer requires SigningThumbprint and an explicit HTTPS URL.'
+}
+
+function Set-StudioSignature {
+    param([string]$Path)
+    $certificates = @(foreach ($store in @('CurrentUser','LocalMachine')) {
+        Get-Item -LiteralPath "Cert:\$store\My\$SigningThumbprint" -ErrorAction SilentlyContinue
+    })
+    $certificates = @($certificates | Where-Object { $_.HasPrivateKey -and
+        $_.NotBefore -le (Get-Date) -and $_.NotAfter -ge (Get-Date) -and
+        ($_.Extensions | Where-Object {
+            $_ -is [Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension] -and
+            ($_.EnhancedKeyUsages | Where-Object Value -eq '1.3.6.1.5.5.7.3.3')
+        }) })
+    if ($certificates.Count -ne 1) { throw 'The requested valid Code Signing certificate with a private key was not uniquely available.' }
+    # Check the existing local trust chain without downloading certificates or CRLs.
+    $chain = [Security.Cryptography.X509Certificates.X509Chain]::new()
+    try {
+        $chain.ChainPolicy.DisableCertificateDownloads = $true
+        $chain.ChainPolicy.RevocationMode = [Security.Cryptography.X509Certificates.X509RevocationMode]::Offline
+        [void]$chain.ChainPolicy.ApplicationPolicy.Add([Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.3'))
+        if (!$chain.Build($certificates[0])) { throw 'The requested certificate did not pass the offline Code Signing trust check.' }
+    } finally { $chain.Dispose() }
+    $parameters = @{ LiteralPath = $Path; Certificate = $certificates[0]; HashAlgorithm = 'SHA256' }
+    if ($TimestampServer) { $parameters.TimestampServer = $TimestampServer.AbsoluteUri }
+    $signature = Set-AuthenticodeSignature @parameters
+    if ($signature.Status -ne 'Valid' -or !$signature.SignerCertificate -or
+        $signature.SignerCertificate.Thumbprint -ne $SigningThumbprint -or
+        ($TimestampServer -and !$signature.TimeStamperCertificate)) {
+        throw 'The requested Authenticode signature or timestamp was not verified.'
+    }
+}
 
 function Get-StudioRevision {
     $revision = git rev-parse --verify HEAD
@@ -33,7 +69,7 @@ try {
 
     node tests/check-ui.cjs
     if ($LASTEXITCODE) { throw 'UI or distribution tests failed.' }
-    & "$PSScriptRoot/check-windows.ps1" -ExpectedAbi gnu -Smoke:$Smoke
+    & "$PSScriptRoot/check-windows.ps1" -ExpectedAbi gnu -Smoke:$Smoke -Preview:$Preview
     if ($head -ne (Get-StudioRevision)) { throw 'Revision changed during verification.' }
 
     $stage = Join-Path $meta.target_directory ('package-' + [guid]::NewGuid().ToString())
@@ -41,13 +77,16 @@ try {
     $release = Join-Path $meta.target_directory 'release'
     New-Item -ItemType Directory -Path "$app/LICENSES" -Force | Out-Null
     Copy-Item -LiteralPath "$release/hren-studio.exe" -Destination "$app/HREN-Studio.exe"
+    if ($SigningThumbprint) { Set-StudioSignature -Path "$app/HREN-Studio.exe" }
     Copy-Item -LiteralPath "$release/WebView2Loader.dll" -Destination $app
     foreach ($file in @('AUTHORS.md','COMMERCIAL.md','COPYRIGHT','LICENSE','SOURCE.txt',
             'LICENSES/LicenseRef-HREN-Commercial.txt','THIRD-PARTY-NOTICES.txt')) {
         Copy-Item -LiteralPath $file -Destination "$app/$file"
     }
-    $srcZip = Join-Path $stage "hren-studio-$version-source.zip"
-    $winZip = Join-Path $stage "$base.zip"
+    $bundle = Join-Path $stage 'bundle'
+    New-Item -ItemType Directory -Path $bundle | Out-Null
+    $srcZip = Join-Path $bundle "hren-studio-$version-source.zip"
+    $winZip = Join-Path $bundle "$base.zip"
     $tree = git rev-parse "$head^{tree}"
     if ($LASTEXITCODE) { throw 'Cannot identify the source tree.' }
     git archive --format=zip --prefix=hren-studio/ --output="$srcZip" $tree
@@ -59,9 +98,14 @@ try {
         "$digest  $(Split-Path -Leaf $path)"
     }
     if ($head -ne (Get-StudioRevision)) { throw 'Revision changed while staging.' }
+    Set-Content -LiteralPath "$bundle/SHA256SUMS.txt" -Value $sums -Encoding ascii
+    $verification = @{ Directory = $bundle; Revision = $head }
+    if ($SigningThumbprint) { $verification.SigningThumbprint = $SigningThumbprint }
+    & "$PSScriptRoot/verify-release.ps1" @verification
     New-Item -ItemType Directory -Path $OutputDirectory | Out-Null
-    Copy-Item -LiteralPath $srcZip,$winZip -Destination $OutputDirectory
-    Set-Content -LiteralPath "$OutputDirectory/SHA256SUMS.txt" -Value $sums -Encoding ascii
+    Copy-Item -LiteralPath $srcZip,$winZip,"$bundle/SHA256SUMS.txt" -Destination $OutputDirectory
+    $verification.Directory = $OutputDirectory
+    & "$PSScriptRoot/verify-release.ps1" @verification
     Write-Output "Packaged revision $head in $OutputDirectory"
 } finally {
     Pop-Location

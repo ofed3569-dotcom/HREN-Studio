@@ -4,7 +4,8 @@
 [CmdletBinding()]
 param(
     [ValidateSet('gnu','msvc')][string]$ExpectedAbi,
-    [switch]$Smoke
+    [switch]$Smoke,
+    [switch]$Preview
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -17,6 +18,10 @@ function Invoke-StudioCargo {
 
 $previousPath = $env:PATH
 $previousLinker = $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER
+$previousEncodedFlags = $env:CARGO_ENCODED_RUSTFLAGS
+$previousPreview = $env:HREN_PREVIEW
+$previousView = $env:HREN_VIEW
+$previousWalkthrough = $env:HREN_WALKTHROUGH
 Push-Location -LiteralPath $root
 try {
     $hostLine = rustc -vV | Where-Object { $_ -match '^host: ' }
@@ -52,6 +57,29 @@ try {
     Invoke-StudioCargo -Arguments @('fmt','--all','--check')
     $metadata = cargo metadata --format-version 1 --locked --filter-platform "x86_64-pc-windows-$abi" | ConvertFrom-Json
     if ($LASTEXITCODE) { throw 'Locked metadata failed' }
+    # Cargo's encoded flags preserve arguments containing spaces. Keep caller flags
+    # and remap the actual source, dependency, toolchain and build locations.
+    [string[]]$flags = if ($previousEncodedFlags) { @($previousEncodedFlags.Split([char]31)) }
+        elseif ($env:RUSTFLAGS) { @($env:RUSTFLAGS -split '\s+' | Where-Object { $_ }) } else { @() }
+    $sysroot = rustc --print sysroot
+    if ($LASTEXITCODE) { throw 'Cannot determine the Rust sysroot.' }
+    $registry = $metadata.packages | Where-Object source | Select-Object -First 1
+    $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } elseif ($registry) {
+        Split-Path -Parent (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $registry.manifest_path))))
+    } else { Join-Path $env:USERPROFILE '.cargo' }
+    $mappings = @(
+        @{ Root = $env:USERPROFILE; Name = 'home' }, @{ Root = $env:TEMP; Name = 'temp' },
+        @{ Root = $env:TMP; Name = 'temp' }, @{ Root = $env:RUSTUP_HOME; Name = 'rustup' },
+        @{ Root = $cargoHome; Name = 'cargo' }, @{ Root = $sysroot; Name = 'rust-toolchain' },
+        @{ Root = $root; Name = 'workspace' }, @{ Root = $metadata.target_directory; Name = 'target' }
+    ) | Where-Object { $_.Root } | Sort-Object { $_.Root.Length }
+    foreach ($mapping in $mappings) {
+        $absolute = [IO.Path]::GetFullPath($mapping.Root).TrimEnd('/','\')
+        foreach ($variant in @($absolute.Replace('/','\'), $absolute.Replace('\','/'), "\\?\$($absolute.Replace('/','\'))") | Select-Object -Unique) {
+            $flags += "--remap-path-prefix=$variant=$($mapping.Name)"
+        }
+    }
+    $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
     $out = Join-Path $metadata.target_directory 'release'
     if ($abi -eq 'gnu') {
         $binding = $metadata.packages | Where-Object name -eq 'webview2-com-sys'
@@ -68,25 +96,62 @@ try {
     Invoke-StudioCargo -Arguments @('build','--locked','--release')
     $exe = Join-Path $out 'hren-studio.exe'
     if ($abi -eq 'gnu') { Copy-Item -LiteralPath $dll -Destination $out -Force }
-    $version = (Get-Item -LiteralPath $exe).VersionInfo
     $package = $metadata.packages | Where-Object name -eq 'hren-studio'
-    if ($version.ProductName -ne 'HREN Studio' -or
-        $version.FileVersion -ne $package.version -or
-        $version.LegalCopyright -ne (Get-Content COPYRIGHT -First 1) -or
-        $version.Comments -notlike '*GPLv3 + Commercial License*') {
-        throw 'Release resource metadata mismatch'
-    }
+    & "$PSScriptRoot/verify-release.ps1" -ExecutablePath $exe -Version $package.version
     if ($Smoke) {
         $report = Join-Path $metadata.target_directory 'startup.txt'
         $process = Start-Process -FilePath $exe -WorkingDirectory $out -ArgumentList '--smoke' -WindowStyle Hidden -PassThru -RedirectStandardOutput $report
-        if (-not $process.WaitForExit(45000)) { throw 'Timed out waiting for the renderer' }
+        if (-not $process.WaitForExit(45000)) { $process.Kill(); $process.WaitForExit(); throw 'Timed out waiting for the renderer' }
         if ($process.ExitCode -ne 0 -or (Get-Content -LiteralPath $report -Raw) -notmatch 'HREN Studio ready') {
             throw 'The renderer did not initialize'
         }
     }
-    Write-Output "Verified $($version.ProductName) $($version.FileVersion) for $abi"
+    if ($Preview) {
+        # Reuse the locked dependency build. Keep the executable under test separate
+        # and restore the default Cargo binary before producing any archives.
+        $previewRelease = Join-Path $metadata.target_directory ('preview-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $previewRelease | Out-Null
+        $expectedHash = (Get-FileHash -LiteralPath $exe).Hash
+        try {
+            Invoke-StudioCargo -Arguments @('build','--locked','--release','--features','preview')
+            Copy-Item -LiteralPath $exe -Destination $previewRelease
+            if ($abi -eq 'gnu') { Copy-Item -LiteralPath $dll -Destination $previewRelease }
+        } finally {
+            Invoke-StudioCargo -Arguments @('build','--locked','--release')
+        }
+        if ((Get-FileHash -LiteralPath $exe).Hash -ne $expectedHash) { throw 'Default release binary changed after preview.' }
+        $previewDirectory = Join-Path ([IO.Path]::GetTempPath()) ('hren-preview-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $previewDirectory | Out-Null
+        $env:HREN_PREVIEW = $previewDirectory
+        $env:HREN_VIEW = '1366x768x150'
+        Remove-Item Env:HREN_WALKTHROUGH -ErrorAction SilentlyContinue
+        $process = Start-Process -FilePath "$previewRelease/hren-studio.exe" -WorkingDirectory $previewRelease -WindowStyle Hidden -PassThru
+        if (-not $process.WaitForExit(180000)) { $process.Kill(); $process.WaitForExit(); throw 'In-process preview timed out.' }
+        if ($process.ExitCode -ne 0) { throw 'In-process preview process failed.' }
+        $reportFile = Join-Path $previewDirectory 'report.json'
+        if (!(Test-Path -LiteralPath $reportFile -PathType Leaf)) { throw 'In-process preview report is missing.' }
+        $report = Get-Content -LiteralPath $reportFile -Raw | ConvertFrom-Json
+        $frames = @('home','builder','properties','experts','playground','active','settings','about','builder-ru',
+            'experts-ru','wizard-ru','custom-ru','playground-ru','settings-ru','about-ru','home-ru',
+            'variants','mixture','comparison','replies','gate-ru','checkpoints-ru')
+        if ($report.ok -ne $true -or $null -eq $report.issues -or @($report.issues).Count -ne 0 -or
+            ($report.frames -join ',') -cne ($frames -join ',') -or
+            $report.width -lt 900 -or $report.height -lt 500 -or [math]::Abs($report.scale - 1.5) -gt 0.02) {
+            throw 'In-process preview layout or workflow checks failed.'
+        }
+        foreach ($frame in $frames) {
+            $image = Get-Item -LiteralPath "$previewDirectory/$frame.png"
+            if ($image.Length -lt 32) { throw 'In-process preview frame is incomplete.' }
+        }
+        Write-Output 'Verified in-process preview at 1366x768, 150% scaling.'
+    }
+    Write-Output "Verified HREN Studio $($package.version) for $abi"
 } finally {
     $env:PATH = $previousPath
     $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = $previousLinker
+    $env:CARGO_ENCODED_RUSTFLAGS = $previousEncodedFlags
+    $env:HREN_PREVIEW = $previousPreview
+    $env:HREN_VIEW = $previousView
+    $env:HREN_WALKTHROUGH = $previousWalkthrough
     Pop-Location
 }
