@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>HREN Studio · Конструктор нейросетевых экспертов</title>
-<meta name="description" content="Соберите граф нейросетевых экспертов в HREN Studio. Обучайте классификаторы текста и сравнивайте прогнозы на своём компьютере.">
+<meta name="description" content="Обучайте независимых текстовых и числовых экспертов, передавайте именованные сигналы и текст, выполняйте рекуррентные графы локально в HREN Studio для Windows.">
 <meta name="color-scheme" content="dark">
 <link rel="canonical" href="https://ofed3569-dotcom.github.io/HREN-Studio/ru.html">
 <link rel="alternate" hreflang="en" href="https://ofed3569-dotcom.github.io/HREN-Studio/">
@@ -14,12 +14,12 @@
 <meta property="og:site_name" content="HREN Studio">
 <meta property="og:locale" content="ru_RU">
 <meta property="og:title" content="HREN Studio · Конструктор нейросетевых экспертов">
-<meta property="og:description" content="Соберите граф нейросетевых экспертов в HREN Studio. Обучайте классификаторы текста и сравнивайте прогнозы на своём компьютере.">
+<meta property="og:description" content="Обучайте независимых текстовых и числовых экспертов, передавайте именованные сигналы и текст, выполняйте рекуррентные графы локально в HREN Studio для Windows.">
 <meta property="og:url" content="https://ofed3569-dotcom.github.io/HREN-Studio/ru.html">
 <meta property="og:image" content="https://ofed3569-dotcom.github.io/HREN-Studio/builder.png">
 <meta property="og:image:width" content="1366">
 <meta property="og:image:height" content="768">
-<meta property="og:image:alt" content="Граф с тремя обученными экспертами в HREN Studio">
+<meta property="og:image:alt" content="Выполненный рекуррентный граф HREN с независимо обученными экспертами и узлом памяти">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/svg+xml" href="mark.svg">
 <link rel="stylesheet" href="style.css">
@@ -32,26 +32,27 @@
 <main>
 <section class="hero">
 <div class="copy">
-<p class="label"><i></i> v0.1.0 &#160; / &#160; Public Alpha</p>
+<p class="label"><i></i> v0.2.0 &#160; / &#160; Public Alpha</p>
 <h1>Обучите экспертов.<br><em>Соедините их.</em></h1>
-<p class="intro">Создайте несколько классификаторов текста на своём компьютере. Соберите из них граф и посмотрите, как каждый эксперт влияет на прогноз. Программировать не нужно.</p>
-<div class="actions"><a class="button" href="https://github.com/ofed3569-dotcom/HREN-Studio">Открыть GitHub<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 16 16 4M5 4h11v11"/></svg></a><a href="https://github.com/ofed3569-dotcom/HREN-Studio/releases/tag/v0.1.0">Скачать для Windows <span aria-hidden="true">↗</span></a></div>
+<p class="intro">Обучайте небольшие нейросети на отдельных текстовых и числовых наборах данных. Связывайте их именованные сигналы и текст в визуальном графе и отслеживайте, как результат меняется от такта к такту на вашем компьютере.</p>
+<div class="actions"><a class="button" href="https://github.com/ofed3569-dotcom/HREN-Studio/tree/main">Исходный код на GitHub<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 16 16 4M5 4h11v11"/></svg></a><a href="https://github.com/ofed3569-dotcom/HREN-Studio/releases/tag/v0.2.0">Скачать для Windows <span aria-hidden="true">↗</span></a></div>
 </div>
 <figure>
-<video aria-label="Три классификатора обрабатывают запрос в службу поддержки." aria-describedby="steps" width="1366" height="768" controls playsinline preload="none" poster="builder.png">
+<video aria-label="Демонстрация HREN Studio с обученными экспертами и выполнением графа." aria-describedby="steps" width="1366" height="768" controls playsinline preload="none" poster="builder.png">
 <source src="demo.mp4" type="video/mp4">
-<a href="demo.mp4">Демо за 29 секунд</a>
+<a href="demo.mp4">Демонстрация HREN</a>
 </video>
-<figcaption><a href="demo.mp4">Демо за 29 секунд <span aria-hidden="true">↗</span></a> <span>Ролик без звука собран из кадров работающей программы.</span></figcaption>
+<figcaption><a href="demo.mp4">Демонстрация HREN <span aria-hidden="true">↗</span></a> <span>Без звука. Монтаж реальных кадров работающей программы.</span></figcaption>
 </figure>
 </section>
 <section id="demo">
-<div class="heading"><h2>Начните с готовых данных</h2><a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/README.ru.md">Быстрый старт ↗</a></div>
-<ol id="steps"><li><span>01</span><h3>Обучите</h3><p>Нажмите «Запустить демо». Три классификатора обучатся на 60 обращениях на русском и английском языках.</p></li>
-<li><span>02</span><h3>Соедините</h3><p>В конструкторе проследите путь от входа через экспертов до узла, который усредняет их прогнозы.</p></li>
-<li><span>03</span><h3>Сравните</h3><p>Введите «Please send my invoice». Сравните результат графа с прогнозом одного эксперта.</p></li></ol>
-<p class="system">Используйте встроенные примеры или свой CSV с метками. Сравните одного эксперта с ансамблем или обучите сеть, которая определит вес каждого прогноза.</p>
-<p class="system">Для работы нужны Windows 11 x64 и WebView2. Режимы обучения — Авто, CPU и GPU. <a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/docs/training.md">Обучение ↗</a></p>
+<div class="heading"><h2>Первый опыт с сетью HREN</h2><a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/README.ru.md">Быстрый старт ↗</a></div>
+<ol id="steps"><li><span>01</span><h3>Обучите</h3><p>Выберите «Демо сети HREN». Четыре эксперта независимо обучаются по синтетическим таблицам для оценки тепловой нагрузки, бюджета энергии, охлаждения и итоговых показателей.</p></li>
+<li><span>02</span><h3>Соедините</h3><p>Соедините входы и выходы моделей по именам полей. Узел памяти переносит рассчитанные значения на следующий такт.</p></li>
+<li><span>03</span><h3>Проверьте</h3><p>Выполните граф в шесть тактов. Проследите передачу сигналов, итоговые значения risk и margin, затем сравните сохранённые варианты графа.</p></li></ol>
+<p class="system">Используйте свои CSV в UTF-8 для обучения классификаторов текста и сигналов, регрессии сигналов или генерации коротких ответов. Выберите 32, 64, 128 или 256 нейронов скрытого слоя. В демо текстовой цепочки два независимо обученных эксперта передают друг другу текст.</p>
+<p class="system">На небольшой синтетической контрольной выборке из 24 числовых примеров средняя абсолютная ошибка (MAE) по двум нормированным выходам шеститактового графа составила 0,02589. Текстовая цепочка дала 9/9 точных совпадений на отдельной выборке сообщений. <a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/docs/verification.md">Результаты испытаний ↗</a></p>
+<p class="system">Для работы нужны Windows 11 x64 и WebView2. Доступны режимы обучения CPU, Авто и GPU. GPU-режим работает на совместимых аппаратных адаптерах Direct3D 11, в том числе NVIDIA, AMD и Intel. Испытания проведены на GTX 1050 Ti. <a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/docs/training.md">Обучение ↗</a></p>
 </section>
 </main>
 <footer><span>HREN Studio © 2026 <a href="mailto:me@olegfed.ru">me@olegfed.ru</a></span><a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/LICENSE">GPLv3</a><a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/COMMERCIAL.md">Коммерческая лицензия</a></footer>

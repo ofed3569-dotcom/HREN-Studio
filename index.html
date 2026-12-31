@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>HREN Studio · Visual AI builder for Windows</title>
-<meta name="description" content="Build a network of text classifiers on your PC. Train, connect and compare experts locally with HREN Studio for Windows.">
+<meta name="description" content="Train independent text and numerical experts, connect named signals and text, and execute recurrent graphs locally with HREN Studio for Windows.">
 <meta name="color-scheme" content="dark">
 <link rel="canonical" href="https://ofed3569-dotcom.github.io/HREN-Studio/">
 <link rel="alternate" hreflang="en" href="https://ofed3569-dotcom.github.io/HREN-Studio/">
@@ -14,12 +14,12 @@
 <meta property="og:site_name" content="HREN Studio">
 <meta property="og:locale" content="en_US">
 <meta property="og:title" content="HREN Studio · Visual AI builder for Windows">
-<meta property="og:description" content="Build a network of text classifiers on your PC. Train, connect and compare experts locally with HREN Studio for Windows.">
+<meta property="og:description" content="Train independent text and numerical experts, connect named signals and text, and execute recurrent graphs locally with HREN Studio for Windows.">
 <meta property="og:url" content="https://ofed3569-dotcom.github.io/HREN-Studio/">
 <meta property="og:image" content="https://ofed3569-dotcom.github.io/HREN-Studio/builder.png">
 <meta property="og:image:width" content="1366">
 <meta property="og:image:height" content="768">
-<meta property="og:image:alt" content="Three trained experts connected in HREN Studio">
+<meta property="og:image:alt" content="An executed recurrent HREN graph with independently trained experts and memory">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/svg+xml" href="mark.svg">
 <link rel="stylesheet" href="style.css">
@@ -32,26 +32,27 @@
 <main>
 <section class="hero">
 <div class="copy">
-<p class="label"><i></i> v0.1.0 &#160; / &#160; Public Alpha</p>
+<p class="label"><i></i> v0.2.0 &#160; / &#160; Public Alpha</p>
 <h1>Train experts.<br><em>Connect them.</em></h1>
-<p class="intro">Train small text classifiers on your PC. Connect them in a visual editor and see how each expert contributes to a prediction. No code required.</p>
-<div class="actions"><a class="button" href="https://github.com/ofed3569-dotcom/HREN-Studio">View on GitHub<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 16 16 4M5 4h11v11"/></svg></a><a href="https://github.com/ofed3569-dotcom/HREN-Studio/releases/tag/v0.1.0">Download for Windows <span aria-hidden="true">↗</span></a></div>
+<p class="intro">Train small neural networks on separate text or numerical datasets. Connect their named signals and text in a visual graph, and inspect how values change over several rounds on your PC.</p>
+<div class="actions"><a class="button" href="https://github.com/ofed3569-dotcom/HREN-Studio/tree/main">View source on GitHub<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 16 16 4M5 4h11v11"/></svg></a><a href="https://github.com/ofed3569-dotcom/HREN-Studio/releases/tag/v0.2.0">Download for Windows <span aria-hidden="true">↗</span></a></div>
 </div>
 <figure>
-<video aria-label="Watch three classifiers handle a support request." aria-describedby="steps" width="1366" height="768" controls playsinline preload="none" poster="builder.png">
+<video aria-label="HREN Studio walkthrough showing trained experts and graph execution." aria-describedby="steps" width="1366" height="768" controls playsinline preload="none" poster="builder.png">
 <source src="demo.mp4" type="video/mp4">
-<a href="demo.mp4">29-second demo</a>
+<a href="demo.mp4">HREN walkthrough</a>
 </video>
-<figcaption><a href="demo.mp4">29-second demo <span aria-hidden="true">↗</span></a> <span>No audio. The frames come from the running app.</span></figcaption>
+<figcaption><a href="demo.mp4">HREN walkthrough <span aria-hidden="true">↗</span></a> <span>Silent walkthrough assembled from real application captures.</span></figcaption>
 </figure>
 </section>
 <section id="demo">
-<div class="heading"><h2>Start with the included data</h2><a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/README.md">Quick start ↗</a></div>
-<ol id="steps"><li><span>01</span><h3>Train</h3><p>Choose Try Demo. Three classifiers learn from 60 English and Russian help desk messages.</p></li>
-<li><span>02</span><h3>Connect</h3><p>In Builder, inspect the paths from the input through each expert to the average prediction.</p></li>
-<li><span>03</span><h3>Compare</h3><p>Run “Please send my invoice” in Playground. Compare the graph’s result with one expert’s answer.</p></li></ol>
-<p class="system">Use your own labeled CSV or the built-in dataset. Compare a single expert with an ensemble or train a gate to weight their predictions.</p>
-<p class="system">Runs locally on Windows 11 x64 with WebView2. Choose Auto, CPU or GPU for training. <a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/docs/training.md">Training guide ↗</a></p>
+<div class="heading"><h2>Explore the HREN network demo</h2><a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/README.md">Quick start ↗</a></div>
+<ol id="steps"><li><span>01</span><h3>Train</h3><p>Open HREN network demo. Four experts train independently on separate synthetic datasets for heat, energy budget, cooling and assessment.</p></li>
+<li><span>02</span><h3>Connect</h3><p>Connect experts by named input and output fields. A memory node carries values into the next round for recurrent feedback.</p></li>
+<li><span>03</span><h3>Inspect</h3><p>Run the demo graph through six rounds. Inspect risk, margin and the signals passed between experts, then compare saved graph variants.</p></li></ol>
+<p class="system">Use your own UTF-8 CSV to train text classifiers, signal classifiers, signal regression or short next-word generators. Choose 32, 64, 128 or 256 hidden units. The text-chain demo connects two independently trained models that pass actual text.</p>
+<p class="system">On the small bundled synthetic test sets, the six-round numerical graph achieved MAE 0.02589 across two normalized output fields on 24 separately generated inputs. The learned text chain returned 9/9 exact matches on separate test messages. <a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/docs/verification.md">Test results ↗</a></p>
+<p class="system">Runs locally on Windows 11 x64 with WebView2. Choose CPU, Auto or GPU training. GPU training supports compatible Direct3D 11 hardware, including NVIDIA, AMD and Intel adapters, and has been verified on a GTX 1050 Ti. <a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/docs/training.md">Training guide ↗</a></p>
 </section>
 </main>
 <footer><span>HREN Studio © 2026 <a href="mailto:me@olegfed.ru">me@olegfed.ru</a></span><a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/LICENSE">GPLv3</a><a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/COMMERCIAL.md">Commercial licensing</a></footer>
