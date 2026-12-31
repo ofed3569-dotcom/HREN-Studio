@@ -26,6 +26,9 @@ const icons={
  edit:'M4 16 17 3l4 4L8 20l-5 1zM14 6l4 4', file:'M5 3h9l5 5v13H5zM14 3v5h5M9 12h6m-6 4h4',
  word:'M3 6h18M3 10h12M3 14h16M3 18h8',char:'M4 19 10 5l6 14m-10-4h8M18 6v6m-3-3h6',
  hybrid:'M3 8l9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5',
+ signal:'M3 17h18M3 17l5-8 4 5 5-10 4 7',
+ 'signal-classifier':'M3 20h18M5 16v-5h4v5M10 16V4h4v12M15 16V8h4v8',
+ reply:'M3 5h18v13H9l-5 3v-3H3zM7 9h10M7 13h7',
  info:'M12 11v5M12 7v.5M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0',
  clock:'M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0'
 };
@@ -37,12 +40,13 @@ const field=(name,body)=>`<label class="field">${esc(name)}${body}</label>`;
 const num=x=>Number(x).toLocaleString(lang==='ru'?'ru-RU':'en-US');
 const bytes=b=>b==null?'—':b>=1073741824?`${(b/1073741824).toFixed(1)} GiB`:b>=1048576?`${(b/1048576).toFixed(1)} MiB`:`${(b/1024).toFixed(1)} KiB`;
 const pct=p=>(p*100).toFixed(2)+'%';
-const kindName=k=>({word:t('Words','Слова'),char:t('Characters','Символы'),hybrid:t('Words + characters','Слова и символы')})[k];
+const kindName=k=>({word:t('Words','Слова'),char:t('Characters','Символы'),hybrid:t('Words + characters','Слова и символы'),
+  signal:t('Signal regression','Регрессия сигналов'),'signal-classifier':t('Signal classifier','Классификация сигналов'),reply:t('Text generator','Генерация текста')})[k]||k;
 const pageNames=()=>({home:t('Home','Главная'),experts:t('Experts','Эксперты'),builder:t('Builder','Конструктор'),playground:t('Playground','Тестирование'),settings:t('Settings','Настройки')});
 
 const message=code=>errorMessage(code,t);
 const {rpc,readNotices}=createDesktopApi(message);
-const vm=new StudioViewModel(rpc,()=>message('busy'),localStorage.trainingDevice);
+const vm=new StudioViewModel(rpc,()=>message('busy'),localStorage.trainingDevice,window.HrenGraphModel);
 const screens=createViews({t,icon,button,mini,opt,field,num,bytes,pct,esc,kindName});
 let page='home',cleanup=null,logs=[],blocking=false,notifyTimer;
 
@@ -131,7 +135,8 @@ function playground(){
 }
 async function loadProject(cmd,args={}){
   if(cmd!=='new' && !(await discard()))return;
-  const initial=cmd==='demo'?t('My package is late. Where is my order?','Где мой заказ? Доставка задерживается.'):'';
+  const initial=cmd==='demo'?(args.scenario==='network'?JSON.stringify({load:.72,ambient:.38,price:.25,reserve:.8}):
+    args.scenario==='text-flow'?'urgent package':t('My package is late. Where is my order?','Где мой заказ? Доставка задерживается.')):'';
   const demo=cmd==='demo';
   let preparing=false,timer,s;
   if(demo){
@@ -199,16 +204,26 @@ function wizardView(n){
   step=n;
   let html='',title='';
   if(step===1){
-    title=t('Create a classifier','Создание классификатора');
-    const choices=[['hybrid',t('A good starting point for mixed text.','Подходит для текстов разного типа.')],['word',t('Recognizes common words.','Учитывает знакомые слова.')],['char',t('Uses short letter patterns.','Ищет повторяющиеся сочетания букв.')]];
+    title=t('Create an expert','Создание эксперта');
+    const choices=[['hybrid',t('Text classification · combined features.','Классификация текста по словам и символам.')],
+      ['word',t('Text classification · word features.','Классификация текста по словам.')],
+      ['char',t('Text classification · short patterns.','Классификация по сочетаниям символов.')],
+      ['signal',t('Numerical inputs → numerical outputs.','Числовые входы → числовые выходы.')],
+      ['signal-classifier',t('Numerical inputs → class probabilities.','Числовые входы → вероятности классов.')],
+      ['reply',t('Text input → learned response.','Текстовый вход → обученный ответ.')]];
     html=field(t('Expert name','Имя эксперта'),`<input id="expertName" maxlength="64" value="${esc(edit.name)}" placeholder="${t('e.g. Order support','Например, Поддержка')}">`)+
-      `<div class="wizard-types">${choices.map(([k,d])=>`<button data-action="kind-${k}" class="${k===edit.kind?'selected':''}">${icon(k)}<span>${kindName(k)}<small>${d}</small></span></button>`).join('')}</div>`;
+      `<div class="wizard-types wizard-kinds">${choices.map(([k,d])=>`<button data-action="kind-${k}" class="${k===edit.kind?'selected':''}">${icon(k)}<span>${kindName(k)}<small>${d}</small></span></button>`).join('')}</div>`;
   }else if(step===2){
     title=t('Choose training data','Данные для обучения');
     const current=vm.project.experts.find(e=>e.id===edit.id);
+    const dataHints=edit.kind==='signal' ?
+      [t('Numerical signal example','Пример числовых сигналов'),t('Named inputs and targets in the range −1 to 1.','Именованные входы и целевые значения от −1 до 1.'),'in:<field>,…,out:<field>,…'] :
+      edit.kind==='signal-classifier' ? [t('Signal classification example','Пример классификации сигналов'),t('Normalized numerical inputs and class labels.','Нормированные числовые входы и метки классов.'),'in:<field>,…,label'] :
+      edit.kind==='reply' ? [t('Text response example','Пример текстовых ответов'),t('Paired input texts and target responses.','Пары текстов и целевых ответов.'),'text,response'] :
+      [t('Help desk example','Сообщения в поддержку'),t('60 messages about billing, delivery and returns.','60 обращений об оплате, доставке и возврате.'),'text,label'];
     html=`<div class="wizard-types">${current?.samples?`<button data-action="source-current" class="${edit.source==='current'?'selected':''}">${icon('file')}<span>${t('Current data','Текущие данные')}<small>${current.samples} ${t('examples','примеров')}</small></span></button>`:''}
-      <button data-action="source-example" class="${edit.source==='example'?'selected':''}">${icon('play')}<span>${t('Help desk example','Сообщения в поддержку')}<small>${t('60 messages about billing, delivery and returns.','60 обращений об оплате, доставке и возврате.')}</small></span></button>
-      <button data-action="csv" class="${edit.source==='csv'?'selected':''}">${icon('open')}<span class="break">${edit.csv?esc(edit.csv.name)+' · '+edit.csv.rows:t('Choose CSV file','Выбрать CSV')}<small>${t('UTF-8, text,label header, at least two classes.','UTF-8, заголовок text,label, от двух классов.')}</small></span></button></div>
+      <button data-action="source-example" class="${edit.source==='example'?'selected':''}">${icon('play')}<span>${esc(dataHints[0])}<small>${esc(dataHints[1])}</small></span></button>
+      <button data-action="csv" class="${edit.source==='csv'?'selected':''}">${icon('open')}<span class="break">${edit.csv?esc(edit.csv.name)+' · '+edit.csv.rows:t('Choose CSV file','Выбрать CSV')}<small>UTF-8 · ${esc(dataHints[2])}</small></span></button></div>
       <p class="small">${t('The project will include a copy of the training data.','Копия обучающих данных войдёт в файл проекта.')}</p>`;
   }else{
     title=t('Training profile','Режим обучения');
@@ -220,6 +235,7 @@ function wizardView(n){
       <details><summary>${t('Advanced','Дополнительно')}</summary><div class="two">${input('accumulation',t('Batches per update','Пакетов на шаг'),1,1024)}${input('checkpoint',t('Save every N epochs','Сохранять через N эпох'),0,1000)}</div>
       <small>${t('0 disables periodic saves. Saves replace the checkpoint for this editing session.','0 отключает периодическую запись. Обновляется точка текущего сеанса проекта.')}</small></details>`:
       `<p>${t('Training epochs','Число эпох')} · ${c.epochs}</p>`}
+      ${!edit.id?field(t('Hidden width','Ширина скрытого слоя'),`<select id="expertWidth">${[32,64,128,256].map(n=>opt(n,String(n),edit.width===n)).join('')}</select>`):`<p class="small">${t('Hidden width','Ширина скрытого слоя')} · ${num(edit.width)}</p>`}
       <div class="training-device-field"><strong>${t('Training device','Устройство обучения')}</strong>${screens.trainingPicker(vm)}</div>
       <p class="small break training-expert">${esc(edit.name)}</p>`;
   }
@@ -229,6 +245,7 @@ function wizardView(n){
   $('expertName')?.focus();
 }
 function readConfig(){
+  if($('expertWidth'))edit.width=Number($('expertWidth').value);
   if(edit.profile!=='custom')return true;
   for(const key of Object.keys(edit.config)){
     const el=$('cfg-'+key);
@@ -289,16 +306,56 @@ async function training(cmd,args){
   }finally{blocking=false;running=false;go(joint?'builder':'experts')}
 }
 function expertMenu(e){
-  modal(e.name,`<p class="break">${kindName(e.kind)} · ${num(e.params)} ${t('parameters','параметров')}<br>${t('Training examples','Примеры обучения')} · ${num(e.samples)}<br>${t('Loss','Потери')} · ${e.loss?.toFixed(6)??'—'}</p><small class="break">${e.labels.map(esc).join(' · ')}</small>
+  const inputNames=e.inputs?.length?e.inputs.map(esc).join(' · '):t('Text','Текст');
+  const outputs=e.kind==='reply'?t('Generated text','Сгенерированный текст')+' · '+num(e.labels?.length||0)+' '+t('tokens','токенов'):(e.labels||[]).map(esc).join(' · ');
+  modal(e.name,`<p class="break">${esc(kindName(e.kind))} · ${num(e.params)} ${t('parameters','параметров')}<br>${t('Hidden width','Ширина скрытого слоя')} · ${num(e.width||32)}<br>${t('Training examples','Примеры обучения')} · ${num(e.samples)}<br>${t('Loss','Потери')} · ${e.loss?.toFixed(6)??'—'}</p>
+    <div class="expert-channels"><small>${t('Inputs','Входы')} · ${inputNames}</small><small>${t('Outputs','Выходы')} · ${outputs}</small></div>
     <div class="menuList">${button('rename-'+e.id,t('Rename','Переименовать'),'edit','ghost')}${button('duplicate-'+e.id,t('Duplicate','Дублировать'),'copy','ghost')}
     ${button('export-'+e.id,t('Export model','Экспорт модели'),'up','ghost')}${button('remove-'+e.id,t('Remove','Удалить'),'trash','ghost danger')}</div>`);
+}
+function syncNamedForm(updateValues=true){
+  const inputs=[...view.querySelectorAll('[data-named-input]')];
+  if(!inputs.length)return;
+  const values=vm.namedQuery();
+  if(updateValues){
+    for(const input of inputs){
+      const value=values?.[input.dataset.namedInput];
+      input.value=Number.isFinite(value)?String(value):'';
+      input.disabled=!values;
+    }
+    const text=view.querySelector('[data-named-text]');
+    text.value=typeof values?.text==='string'?values.text:'';
+    text.disabled=!values;
+  }
+  view.querySelector('[data-named-warning]').hidden=Boolean(values);
+  const fields=new Set(inputs.map(input=>input.dataset.namedInput));
+  view.querySelector('[data-named-extra]').hidden=!Object.keys(values||{}).some(name=>name!=='text'&&!fields.has(name));
+}
+function updateQuery(text){
+  const hadResult=Boolean(vm.output||vm.evaluation);
+  vm.setQuery(text);
+  if(hadResult&&!vm.output)$('results').innerHTML=screens.resultPanel(vm);
 }
 async function run(){
   const {target}=vm;
   if(blocking)return;
+  const namedInputs=[...view.querySelectorAll('[data-named-input]')];
+  $('playError').textContent='';
+  if(namedInputs.length){
+    if($('query').value!==vm.text){updateQuery($('query').value);syncNamedForm()}
+    if(!vm.namedQuery()){
+      $('queryAdvanced').open=true;$('query').focus();
+      $('playError').textContent=t('Correct the advanced JSON before testing.','Исправьте JSON перед запуском.');
+      return;
+    }
+    const invalid=namedInputs.find(input=>!input.checkValidity());
+    if(invalid){
+      $('playError').textContent=t('Enter a number from −1 to 1 for each input.','Введите число от −1 до 1 для каждого входа.');
+      invalid.focus();invalid.reportValidity();return;
+    }
+  }
   const q=$('query').value.trim();
   if(!q){$('query').focus();return}
-  $('playError').textContent='';
   const b=view.querySelector('[data-action=run]');
   const controls=[...view.querySelectorAll('input,textarea,select,button')];
   controls.forEach(el=>el.disabled=true);
@@ -330,7 +387,7 @@ async function about(){
   const [rights,license,notices]=await readNotices();
   if(page!=='settings'||dialog.open)return;
   modal(t('About HREN Studio','О HREN Studio'),`<div class="about stack">
-    <p>Hierarchical Recurrent Expert Network<br>0.1.0 · Public Alpha</p>
+    <p>Hierarchical Recurrent Expert Network<br>0.2.0 · Public Alpha</p>
     <p class="credit">${esc(rights.split('\n')[0])}</p>
     <strong class="terms">${t('GPLv3 + Commercial License','GPLv3 + коммерческая лицензия')}</strong>
     <p>${t('GNU GPLv3 allows commercial use and redistribution under its terms, without royalties. No warranty is provided to the extent permitted by law.','На условиях GNU GPLv3 программу можно распространять и использовать в бизнесе без отчислений. В пределах, разрешённых законом, программа предоставляется без гарантий.')}</p>
@@ -354,7 +411,8 @@ async function act(action){
       $('projectName').select();break;
     case 'new':await loadProject('new',{name:$('projectName').value});break;
     case 'recent':await loadProject('recent',{index:id});break;
-    case 'open':case 'demo':await loadProject(cmd);break;
+    case 'open':await loadProject(cmd);break;
+    case 'demo':await loadProject(cmd,arg?{scenario:arg==='text'?'text-flow':arg}:{});break;
     case 'recover':await loadProject(cmd,{slot:arg});break;
     case 'forget':{
       const checkpoint=vm.state.checkpoints.find(item=>item.id===arg);
@@ -380,7 +438,7 @@ async function act(action){
     }
     case 'save':case 'saveAs':await save(cmd==='saveAs');break;
     case 'add':wizard();break;
-    case 'kind':edit.name=$('expertName').value;edit.kind=arg;wizardView(1);break;
+    case 'kind':edit.name=$('expertName').value;if(edit.kind!==arg){edit.kind=arg;edit.csv=null;edit.source='example'}wizardView(1);break;
     case 'source':edit.source=arg;wizardView(2);break;
     case 'csv':{
       const draft=edit;
@@ -389,6 +447,14 @@ async function act(action){
     }
     case 'profile':edit.profile=arg;if(arg!=='custom')edit.config=preset(arg);wizardView(3);break;
     case 'device':selectTrainingDevice(arg);break;
+    case 'inputExample':{
+      vm.useInputExample();$('query').value=vm.text;syncNamedForm();
+      $('results').innerHTML=screens.resultPanel(vm);
+      $('playError').textContent='';
+      const first=view.querySelector('[data-named-input]:not(:disabled)');
+      if(first){$('queryAdvanced').open=false;first.focus()}else $('query').focus();
+      break;
+    }
     case 'next':
       if(step===1){
         edit.name=$('expertName').value.trim();
@@ -428,6 +494,7 @@ document.addEventListener('change',ev=>{
     setTheme();go(page);
   }
   if(id==='cuda')vm.cuda=ev.target.checked;
+  if(id==='expertWidth')edit.width=Number(value);
   if(id==='system'){
     if(blocking){ev.target.value=vm.target;return}
     vm.selectSystem(value);playground();
@@ -436,9 +503,15 @@ document.addEventListener('change',ev=>{
 });
 document.addEventListener('input',ev=>{
   if(ev.target.id==='query'&&!['chat','reply'].includes(vm.target)){
+    updateQuery(ev.target.value);
+    syncNamedForm();
+  }else if(ev.target.matches('[data-named-input],[data-named-text]')){
     const hadResult=Boolean(vm.output||vm.evaluation);
-    vm.setQuery(ev.target.value);
-    if(hadResult&&!vm.output)$('results').innerHTML=screens.resultPanel(vm);
+    if(vm.setNamedInput(ev.target.dataset.namedInput??'text',ev.target.value)){
+      $('query').value=vm.text;
+      syncNamedForm(false);
+      if(hadResult&&!vm.output)$('results').innerHTML=screens.resultPanel(vm);
+    }
   }
 });
 document.addEventListener('keydown',ev=>{

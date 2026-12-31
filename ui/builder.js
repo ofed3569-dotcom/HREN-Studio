@@ -6,13 +6,14 @@
   const graphModel = typeof module !== 'undefined' && module.exports
     ? require('./graph-model.js')
     : window.HrenGraphModel;
-  const { W, H, clamp, port, edgeKey, TEMPLATE_MINIMUMS, VARIANT_LIMIT, GraphModel, TopologyVariants } = graphModel;
+  const { W, H, clamp, port, edgeKey, TEMPLATE_MINIMUMS, VARIANT_LIMIT, GraphModel, TopologyVariants, isNumericExpert } = graphModel;
 
   const glyphs = {
     input: '<path d="M4 12h14m-5-5 5 5-5 5M5 5H3v14h2"/>',
     output: '<path d="M3 12h13m-5-5 5 5-5 5M19 5h2v14h-2"/>',
     expert: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 3v3m6-3v3m-6 12v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3M10 10h4v4h-4z"/>',
     router: '<path d="M3 12h6m0 0 7-7m-7 7 7 7m-5-14h5v5m-5 9h5v-5"/>',
+    memory: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M12 8v4l3 2M8 4V2m8 2V2M8 22v-2m8 2v-2"/>',
     aggregate: '<path d="M3 5h3l8 7m-11 0h11m-11 7h3l8-7m0 0h7m-4-4 4 4-4 4"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
     minus: '<path d="M5 12h14"/>',
@@ -50,14 +51,15 @@
     const t = (en, ru) => esc(tr(en, ru));
     const kindNames = {
       input: tr('Input', 'Вход'), expert: tr('Expert', 'Эксперт'), router: tr('Router', 'Маршрутизатор'),
-      aggregate: tr('Aggregate', 'Агрегатор'), output: tr('Output', 'Выход')
+      aggregate: tr('Aggregate', 'Агрегатор'), output: tr('Output', 'Выход'), memory: tr('Memory', 'Память')
     };
     const templates = [
       ['single', tr('Single expert', 'Один эксперт'), tr('Input → expert → output', 'Вход → эксперт → выход')],
       ['sequential', tr('Sequential', 'Последовательно'), tr('Refine previous predictions', 'Уточнение предыдущих прогнозов')],
       ['parallel', tr('Parallel ensemble', 'Параллельный ансамбль'), tr('Combine independent predictions', 'Объединение независимых прогнозов')],
       ['routed', tr('Routed', 'С маршрутизацией'), tr('Choose between two experts by keyword', 'Выбор из двух экспертов по ключевому слову')],
-      ['hierarchical', tr('Hierarchical', 'Иерархический'), tr('Combine through nested aggregates', 'Объединение через вложенные агрегаторы')]
+      ['hierarchical', tr('Hierarchical', 'Иерархический'), tr('Combine through nested aggregates', 'Объединение через вложенные агрегаторы')],
+      ['flow', tr('HREN flow', 'Поток HREN'), tr('Compose text and named signals', 'Свяжите текст и именованные сигналы')]
     ].map(([name, title, description]) => [name, title, description, TEMPLATE_MINIMUMS[name]]);
     function tool(action, glyph, en, ru, label = false) {
       const title = t(en, ru);
@@ -82,7 +84,7 @@
         <div class="hb-stage" tabindex="0" aria-label="${t('Graph canvas', 'Полотно графа')}">
           <div class="hb-world"><svg class="hb-wires" aria-label="${t('Connections', 'Связи')}"></svg><div class="hb-nodes"></div></div>
           <div class="hb-empty"></div>
-          <div class="hb-canvas-top"><span class="hb-canvas-tag"><i></i>${t('Graph', 'Граф')}</span><span class="hb-count"></span></div>
+          <div class="hb-canvas-top"><span class="hb-canvas-tag"><i></i><span class="hb-graph-type"></span></span><span class="hb-count"></span><label class="hb-rounds-control" hidden>${t('Rounds', 'Раунды')}<select data-hb-rounds aria-label="${t('Execution rounds', 'Число раундов')}">${Array.from({length:16},(_,i)=>`<option value="${i+1}">${i+1}</option>`).join('')}</select></label></div>
           <div class="hb-zoom">${tool('zoom-out', 'minus', 'Zoom out', 'Уменьшить')}<button type="button" class="ghost hb-zoom-value" data-hb-action="zoom-reset" title="${t('Reset zoom', 'Сбросить масштаб')}">100%</button>${tool('zoom-in', 'plus', 'Zoom in', 'Увеличить')}<span class="hb-divider"></span>${tool('fit', 'fit', 'Fit to view', 'Вписать граф')}</div>
           <div class="hb-pan-hint">${t('Drag to pan · Wheel to zoom', 'Перетаскивание · Масштаб колёсиком')}</div>
         </div><aside class="hb-inspector" aria-label="${t('Node properties', 'Свойства узлов')}"><div class="hb-inspector-content"></div></aside>
@@ -130,11 +132,11 @@
       return `M ${a.x} ${a.y} C ${a.x + bend} ${a.y}, ${b.x - bend} ${b.y}, ${b.x} ${b.y}`;
     }
     function renderEdges() {
-      wires.innerHTML = model.graph.edges.map(e => {
+      wires.innerHTML = (model.flow ? '<defs><marker id="hb-arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5 0 10z" class="hb-arrow-tip"/></marker></defs>' : '') + model.graph.edges.map(e => {
         const from = findNode(e.from), to = findNode(e.to);
         if (!from || !to) return '';
         const d = pathBetween(anchor(from, 'out', port(e)), anchor(to, 'in'));
-        const classes = ['hb-wire', edgeKey(e) === edgeSelected ? 'hb-wire-selected' : '', active.has(e.from) && active.has(e.to) ? 'hb-wire-active' : '', from.kind === 'router' && port(e) === 1 ? 'hb-wire-else' : ''].join(' ');
+        const classes = ['hb-wire', edgeKey(e) === edgeSelected ? 'hb-wire-selected' : '', active.has(e.from) && active.has(e.to) ? 'hb-wire-active' : '', from.kind === 'router' && port(e) === 1 ? 'hb-wire-else' : '', to.kind === 'memory' ? 'hb-wire-delay' : '', model.flow ? 'hb-wire-flow' : ''].join(' ');
         return `<g class="${classes}" data-hb-edge="${edgeKey(e)}"><path class="hb-wire-line" d="${d}"/><path class="hb-wire-hit" d="${d}"/></g>`;
       }).join('');
       if (drag?.type === 'link') {
@@ -150,9 +152,14 @@
       }
     }
     function nodeSub(node) {
-      if (node.kind === 'expert') return Number(findExpert(node.expert)?.params || 0).toLocaleString() + tr(' params',' парам.');
-      if (node.kind === 'input') return tr('Text input', 'Входной текст');
-      if (node.kind === 'output') return tr('Prediction', 'Прогноз');
+      if (node.kind === 'expert') {
+        const expert = findExpert(node.expert);
+        return Number(expert?.params || 0).toLocaleString() + tr(' params',' парам.');
+      }
+      if (node.kind === 'input') return model.flow ? tr('Text / signals', 'Текст / сигналы') : tr('Text input', 'Входной текст');
+      if (node.kind === 'output') return model.flow ? tr('Output channels', 'Выходные каналы') : tr('Prediction', 'Прогноз');
+      if (node.kind === 'memory') return tr('Previous round', 'Предыдущий раунд');
+      if (node.mode === 'merge') return tr('Merge channels', 'Слияние каналов');
       if (node.kind === 'router') return node.keyword || tr('Set keyword', 'Задайте слово');
       if (node.mode === 'mixture') return tr('Dense mixture', 'Плотная смесь');
       return node.mode === 'vote' ? tr('Majority vote', 'Голосование') : tr('Mean score', 'Усреднение');
@@ -198,24 +205,30 @@
         return;
       }
       const descriptions = {
-        input: tr('Receives the text passed to the graph.', 'Принимает текст, поступающий на вход графа.'),
-        expert: tr('Produces a prediction from text or refines an upstream prediction.', 'Формирует прогноз по тексту или уточняет прогноз предыдущего узла.'),
+        input: model.flow ? tr('Receives text and named numerical inputs.', 'Принимает текст и именованные числовые входы.') : tr('Receives the text passed to the graph.', 'Принимает текст, поступающий на вход графа.'),
+        expert: model.flow ? tr('Processes values received through its incoming connections.', 'Обрабатывает данные, полученные по входящим связям.') : tr('Produces a prediction from text or refines an upstream prediction.', 'Формирует прогноз по тексту или уточняет прогноз предыдущего узла.'),
         router: tr('Sends text to one of two branches depending on keyword match.', 'Направляет текст в одну из двух ветвей по совпадению с ключевым словом.'),
-        aggregate: tr('Combines predictions from active incoming branches.', 'Объединяет прогнозы активных входящих ветвей.'),
-        output: tr('Returns the final prediction.', 'Возвращает итоговый прогноз.')
+        aggregate: model.flow ? tr('Combines named channels from active incoming branches.', 'Объединяет именованные каналы активных входящих ветвей.') : tr('Combines predictions from active incoming branches.', 'Объединяет прогнозы активных входящих ветвей.'),
+        output: model.flow ? tr('Returns the connected values and any generated text.', 'Возвращает подключённые значения и сгенерированный текст.') : tr('Returns the final prediction.', 'Возвращает итоговый прогноз.'),
+        memory: tr('Stores its numerical input for the next round. The first round starts from zero.', 'Хранит числовой вход для следующего раунда. Первый раунд начинается с нулевых значений.')
       };
       let fields = '';
       if (node.kind === 'expert') {
         const expert = findExpert(node.expert);
         fields = `<label class="hb-field">${t('Expert model', 'Модель эксперта')}<select data-hb-field="expert">${!expert ? `<option value="" disabled selected>${t('Choose expert', 'Выберите эксперта')}</option>` : ''}${experts.map(e => `<option value="${e.id}" ${node.expert === e.id ? 'selected' : ''} ${!model.expertAvailable(e.id, node.id) ? 'disabled' : ''}>${esc(e.name)}</option>`).join('')}</select></label>`;
-        if (expert) fields += `<div class="hb-summary">${propertyRow(tr('Features', 'Признаки'), api.kindName(expert.kind))}${propertyRow(tr('Parameters', 'Параметры'), Number(expert.params || 0).toLocaleString())}${propertyRow(tr('Classes', 'Классы'), (expert.labels || []).length)}</div>`;
+        if (expert) {
+          const inputs = isNumericExpert(expert) ? (expert.inputs || []).join(', ') : tr('Text', 'Текст');
+          const outputs = expert.kind === 'reply' ? tr('Generated text', 'Сгенерированный текст') : (expert.labels || []).join(', ');
+          fields += `<div class="hb-summary">${propertyRow(tr('Type', 'Тип'), api.kindName(expert.kind))}${propertyRow(tr('Width', 'Ширина'), expert.width || 32)}${propertyRow(tr('Parameters', 'Параметры'), Number(expert.params || 0).toLocaleString())}${propertyRow(tr('Input fields', 'Входные поля'), inputs)}${propertyRow(tr('Outputs', 'Выходные поля'), outputs)}${expert.kind === 'reply' ? propertyRow(tr('Vocabulary','Словарь'), (expert.labels || []).length) : ''}</div>`;
+        }
       } else if (node.kind === 'router') {
         fields = `<label class="hb-field">${t('Keyword', 'Ключевое слово')}<input data-hb-field="keyword" value="${esc(node.keyword || '')}" placeholder="${t('Enter keyword', 'Введите слово')}"/></label><p class="hb-field-note">${t('Matches a substring without regard to case.', 'Ищет подстроку без учёта регистра.')}</p><div class="hb-branches"><div><i></i>${t('Keyword found', 'Есть совпадение')}</div><div><i></i>${t('Otherwise', 'Иначе')}</div></div>`;
       } else if (node.kind === 'aggregate') {
         const mixture = model.mixtureInfo(node.id);
         fields = `<label class="hb-field">${t('Aggregation mode', 'Режим агрегации')}<select data-hb-field="mode">
-          <option value="mean" ${!['vote', 'mixture'].includes(node.mode) ? 'selected' : ''}>${t('Mean score', 'Усреднение')}</option>
+          <option value="mean" ${!['vote', 'mixture', 'merge'].includes(node.mode) ? 'selected' : ''}>${t('Mean score', 'Усреднение')}</option>
           <option value="vote" ${node.mode === 'vote' ? 'selected' : ''}>${t('Majority vote', 'Голосование')}</option>
+          <option value="merge" ${node.mode === 'merge' ? 'selected' : ''}>${t('Merge named channels', 'Слияние каналов')}</option>
           ${mixture || node.mode === 'mixture' ? `<option value="mixture" ${node.mode === 'mixture' ? 'selected' : ''} ${!mixture?.trained ? 'disabled' : ''}>${t('Dense mixture', 'Плотная смесь')}</option>` : ''}
         </select></label>`;
         if (mixture) {
@@ -228,10 +241,19 @@
         if (node.mode === 'mixture' && !mixture?.trained) {
           fields += `<p class="hb-mixture-warning">${t('No trained mixture matches this graph.', 'Для этого графа нет подходящей обученной смеси.')}</p>`;
         }
+        if (model.flow) fields += `<div class="hb-summary">${propertyRow(tr('Output channels', 'Выходные каналы'), model.fieldsAt(node.id).join(', ') || '—')}</div>`;
+      } else if (node.kind === 'input' && model.flow) {
+        fields = `<div class="hb-summary">${propertyRow(tr('Named inputs','Именованные входы'), model.inputFields().join(', ') || '—')}</div>`;
+      } else if (node.kind === 'memory' || (node.kind === 'output' && model.flow)) {
+        fields = `<div class="hb-summary">${propertyRow(tr('Numerical channels','Числовые каналы'), model.fieldsAt(node.id).join(', ') || '—')}${node.kind === 'memory' ? propertyRow(tr('Delay','Задержка'), tr('1 round','1 раунд')) : ''}</div>`;
       }
       inspector.innerHTML = `${heading}${propertyHeading(node.kind, nodeName(node), node.kind === 'expert' ? kindNames[node.kind] : '')}<div class="hb-field-area"><p class="hb-node-description">${esc(descriptions[node.kind] || '')}</p>${fields}<div class="hb-inspect-links">${propertyRow(tr('Inputs', 'Входы'), model.graph.edges.filter(e => e.to === node.id).length)}${propertyRow(tr('Outputs', 'Выходы'), model.graph.edges.filter(e => e.from === node.id).length)}</div><button class="ghost hb-delete" type="button" data-hb-action="delete">${icon('trash')}${t('Remove node', 'Удалить узел')}</button></div>`;
     }
     function updateCounts() {
+      app.querySelector('.hb-graph-type').textContent = model.flow ? tr('HREN flow', 'Поток HREN') : tr('Graph', 'Граф');
+      const rounds = app.querySelector('.hb-rounds-control');
+      rounds.hidden = !model.hasMemory;
+      rounds.querySelector('select').value = String(model.rounds);
       app.querySelector('.hb-count').textContent = `${model.graph.nodes.length} ${tr('nodes', 'узл.')} · ${model.graph.edges.length} ${tr('links', 'св.')}`;
       app.querySelector('.hb-footer-count').textContent = `${experts.length} ${tr('experts available', 'доступных экспертов')}`;
       button('undo').disabled = !model.canUndo; button('redo').disabled = !model.canRedo;
@@ -321,7 +343,7 @@
       trigger.setAttribute('aria-expanded', 'true');
       let items = '';
       if (type === 'templates') {
-        items = `<div class="hb-menu-title">${t('Graph templates', 'Шаблоны графа')}</div>${templates.map(([name, title, description, min]) => `<button type="button" class="hb-menu-item" data-hb-template="${name}" ${experts.length < min ? 'disabled' : ''}><div class="hb-menu-icon">${icon(name === 'routed' ? 'router' : name === 'parallel' ? 'aggregate' : name === 'hierarchical' ? 'arrange' : 'connect')}</div><span><strong>${esc(title)}</strong><small>${esc(description)}${experts.length < min ? ` · ${t('Requires', 'Нужно экспертов')} ${min}` : ''}</small></span></button>`).join('')}`;
+        items = `<div class="hb-menu-title">${t('Graph templates', 'Шаблоны графа')}</div>${templates.map(([name, title, description, min]) => `<button type="button" class="hb-menu-item" data-hb-template="${name}" ${!model.template(name) ? 'disabled' : ''}><div class="hb-menu-icon">${icon(name === 'routed' ? 'router' : name === 'parallel' ? 'aggregate' : name === 'hierarchical' || name === 'flow' ? 'arrange' : 'connect')}</div><span><strong>${esc(title)}</strong><small>${esc(description)}${experts.length < min ? ` · ${t('Requires', 'Нужно экспертов')} ${min}` : ''}</small></span></button>`).join('')}`;
       } else if (type === 'variants') {
         items = `<div class="hb-menu-title hb-variant-title"><span>${t('Topology variants', 'Варианты топологии')}</span><span class="hb-variant-count"></span></div>
           <p class="hb-variant-note">${t('Variants share the same expert weights.', 'Варианты используют общие веса экспертов.')}</p>
@@ -331,7 +353,7 @@
             <div class="hb-variant-hint" aria-live="polite"></div>
           </form><div class="hb-variant-list"></div>`;
       } else {
-        items = `<div class="hb-menu-title">${t('Structure', 'Структура')}</div><div class="hb-menu-grid">${['input', 'output', 'router', 'aggregate'].map(kind => `<button type="button" class="hb-menu-item" data-hb-kind="${kind}" ${model.addNodeIssue(kind) ? 'disabled' : ''}><div class="hb-menu-icon">${icon(kind)}</div><strong>${esc(kindNames[kind])}</strong></button>`).join('')}</div><div class="hb-menu-title">${t('Expert models', 'Модели экспертов')}</div>${experts.map(expert => `<button type="button" class="hb-menu-item" data-hb-expert="${expert.id}" ${model.addNodeIssue('expert', expert.id) ? 'disabled' : ''}><div class="hb-menu-icon">${icon('expert')}</div><span><strong>${esc(expert.name)}</strong><small>${esc(api.kindName(expert.kind))}${!model.expertAvailable(expert.id) ? ` · ${t('on canvas', 'на графе')}` : ''}</small></span></button>`).join('')}<button class="hb-menu-item hb-create-expert" type="button" data-hb-action="new-expert">${icon('plus')}<strong>${t('Create expert', 'Создать эксперта')}</strong></button>`;
+        items = `<div class="hb-menu-title">${t('Structure', 'Структура')}</div><div class="hb-menu-grid">${['input', 'output', 'router', 'aggregate', 'memory'].map(kind => `<button type="button" class="hb-menu-item" data-hb-kind="${kind}" ${model.addNodeIssue(kind) ? 'disabled' : ''}><div class="hb-menu-icon">${icon(kind)}</div><strong>${esc(kindNames[kind])}</strong></button>`).join('')}</div><div class="hb-menu-title">${t('Expert models', 'Модели экспертов')}</div>${experts.map(expert => `<button type="button" class="hb-menu-item" data-hb-expert="${expert.id}" ${model.addNodeIssue('expert', expert.id) ? 'disabled' : ''}><div class="hb-menu-icon">${icon('expert')}</div><span><strong>${esc(expert.name)}</strong><small>${esc(api.kindName(expert.kind))}${!model.expertAvailable(expert.id) ? ` · ${t('on canvas', 'на графе')}` : ''}</small></span></button>`).join('')}<button class="hb-menu-item hb-create-expert" type="button" data-hb-action="new-expert">${icon('plus')}<strong>${t('Create expert', 'Создать эксперта')}</strong></button>`;
       }
       menuLayer.innerHTML = `<div class="hb-menu" ${type === 'variants' ? `role="dialog" aria-label="${t('Topology variants', 'Варианты топологии')}"` : 'role="menu"'}>${items}</div>`;
       menuPosition(menuLayer.firstElementChild, trigger);
@@ -493,6 +515,12 @@
       if (openMenu && !menuLayer.contains(event.target) && !event.target.closest('[data-hb-action="templates"], [data-hb-action="variants"], [data-hb-action="add-menu"]')) closeMenu();
     }
     function onFieldChange(event) {
+      if (event.target.hasAttribute('data-hb-rounds')) {
+        const { changed, issue } = model.setRounds(Number(event.target.value));
+        if (issue) { api.notify(issues[issue]); event.target.value = String(model.rounds); }
+        else if (changed) publish();
+        return;
+      }
       const field = event.target.dataset.hbField, node = findNode(selected);
       if (!field || !node) return;
       const value = field === 'expert' ? Number(event.target.value) : event.target.value;
@@ -506,7 +534,7 @@
     }
     function pointerDown(event) {
       if (drag || (event.button !== 0 && event.button !== 1)) return;
-      if (event.target.closest('.hb-zoom, .hb-empty-action')) return;
+      if (event.target.closest('.hb-zoom, .hb-empty-action, .hb-rounds-control')) return;
       closeMenu();
       if (document.activeElement?.matches('[data-hb-field="keyword"]')) document.activeElement.blur();
       const p = event.target.closest('[data-hb-port]'), node = event.target.closest('[data-hb-node]'), edge = event.target.closest('[data-hb-edge]');
@@ -554,7 +582,9 @@
       incoming: tr('This node already has an incoming connection.', 'У этого узла уже есть входящая связь.'),
       branch: tr('This router branch already has a connection.', 'Эта ветвь маршрутизатора уже соединена.'),
       limit: tr('The graph can contain up to 256 connections.', 'В графе может быть до 256 связей.'),
-      cycle: tr('This connection would create a cycle.', 'Эта связь создаст цикл.'),
+      cycle: tr('A cycle must pass through a memory node.', 'Цикл должен проходить через узел памяти.'),
+      memory: tr('Connect a numeric expert directly to memory.', 'Подключите числового эксперта непосредственно к памяти.'),
+      rounds: tr('Choose between 1 and 16 rounds.', 'Выберите от 1 до 16 раундов.'),
       nodeLimit: tr('The graph can contain up to 96 nodes.', 'В графе может быть до 96 узлов.'),
       terminal: tr('This terminal is already on the canvas.', 'Такой узел уже есть на графе.'),
       expert: tr('The expert is unavailable or already on the canvas.', 'Эксперт недоступен или уже есть на графе.'),
@@ -598,6 +628,7 @@
       }
     }
     function onWheel(event) {
+      if (event.target.closest('.hb-rounds-control')) return;
       event.preventDefault();
       const rect = stage.getBoundingClientRect();
       zoom(Math.exp(-clamp(event.deltaY, -150, 150) * 0.0025), event.clientX - rect.left, event.clientY - rect.top);

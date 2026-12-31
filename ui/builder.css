@@ -108,6 +108,14 @@
 .hb-node-expert, .hb-kind-expert { --hb-kind: var(--hb-expert); }
 .hb-node-router, .hb-kind-router { --hb-kind: var(--hb-router); }
 .hb-node-aggregate, .hb-kind-aggregate { --hb-kind: var(--hb-aggregate); }
+.hb-node-memory, .hb-kind-memory { --hb-kind: #9c83d6; }
+.hb-wire-flow .hb-wire-line { marker-end: url(#hb-arrow); }
+.hb-arrow-tip { fill: var(--muted); }
+.hb-wire-delay .hb-wire-line { stroke: #9c83d6; stroke-dasharray: 6 4; }
+.hb-wire-delay.hb-wire-active .hb-wire-line { stroke: var(--ok); }
+.hb-rounds-control { display: inline-flex; gap: 5px; align-items: center; padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); font-size: 11px; color: var(--muted); pointer-events: auto; }
+.hb-rounds-control[hidden] { display: none; }
+.hb-rounds-control select { width: 48px; min-width: 48px; font-size: 11px; padding: 3px 4px; background: var(--surface); color: var(--text); }
 .hb-node:hover { border-color: color-mix(in srgb, var(--hb-kind) 75%, var(--border)); }
 .hb-node-selected, .hb-node:focus-visible { z-index: 2; border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent), 0 6px 15px #00000013; }
 .hb-node-active { border-color: color-mix(in srgb, var(--ok) 75%, var(--border)); }
@@ -176,8 +184,9 @@
 .hb-node-router .hb-node-main { padding-right: 11px; }
 .hb-canvas-top {
   position: absolute;
-  top: 13px; left: 14px;
+  top: 13px; left: 14px; right: 14px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   pointer-events: none;

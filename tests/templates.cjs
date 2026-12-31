@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const modelModule = require('../ui/graph-model.js');
-const { buildTemplate, arrangeGraph, connectionIssue, GraphModel, TopologyVariants, parallelExpertIds, mixtureMatches, VARIANT_LIMIT, edgeKey } = modelModule;
+const { buildTemplate, buildFlowTemplate, isFlowGraph, externalFields, arrangeGraph, connectionIssue, GraphModel, TopologyVariants, parallelExpertIds, mixtureMatches, VARIANT_LIMIT, edgeKey } = modelModule;
 assert.equal(require('../ui/builder.js').buildTemplate, buildTemplate);
 // Verify the classic-script path used by WebView2, with no CommonJS module.
 const browser = vm.createContext({ window: {}, TextEncoder });
@@ -229,6 +229,72 @@ assert.equal(gateModel.mixtureInfo(aggregateId), null);
 assert.equal(gateModel.setNodeField(aggregateId, 'mode', 'mixture').issue, 'mixture');
 assert(gateModel.stepHistory(true));
 assert.deepEqual(gateModel.snapshot(), trainedGraph);
+
+
+// Directed HREN data flow uses actual channel names, and a delayed edge
+// through memory is distinct from a combinational cycle.
+const flowExperts=[
+  {id:11,kind:'signal',inputs:['load'],labels:['heat']},
+  {id:12,kind:'signal',inputs:['price'],labels:['budget']},
+  {id:13,kind:'signal',inputs:['heat','budget'],labels:['risk']},
+  {id:14,kind:'reply',inputs:[],labels:['<eos>','action']}
+];
+const automatic=buildFlowTemplate(flowExperts);
+assert.equal(automatic.rounds,1);
+assert(isFlowGraph(automatic,flowExperts));
+const flowInput=automatic.nodes.find(n=>n.kind==='input').id;
+const flowOutput=automatic.nodes.find(n=>n.kind==='output').id;
+const nodeFor=id=>automatic.nodes.find(n=>n.expert===id).id;
+const linked=(a,b)=>automatic.edges.some(e=>e.from===a&&e.to===b);
+assert(linked(flowInput,nodeFor(11)));
+assert(linked(flowInput,nodeFor(12)));
+assert(linked(nodeFor(11),nodeFor(13)));
+assert(linked(nodeFor(12),nodeFor(13)));
+assert(!linked(flowInput,nodeFor(13)));
+assert(linked(nodeFor(13),flowOutput));
+assert(linked(nodeFor(14),flowOutput));
+assert.deepEqual(externalFields(automatic,flowExperts),['load','price']);
+assert.equal(buildTemplate('parallel',flowExperts),null);
+const flowModel=new GraphModel(undefined,flowExperts);
+const addFlow=(kind,expert)=>flowModel.addNode(kind,expert,{x:300,y:150}).node.id;
+const source=addFlow('input'), heat=addFlow('expert',11), budget=addFlow('expert',12);
+const memory=addFlow('memory'), risk=addFlow('expert',13), destination=addFlow('output');
+assert.equal(flowModel.rounds,2);
+assert(flowModel.flow&&flowModel.hasMemory);
+assert(flowModel.connect(source,heat).edge);
+assert(flowModel.connect(source,budget).edge);
+assert(flowModel.connect(heat,risk).edge);
+assert(flowModel.connect(budget,risk).edge);
+assert(flowModel.connect(risk,memory).edge);
+assert(flowModel.connect(memory,risk).edge);
+assert(flowModel.connect(risk,destination).edge);
+assert.equal(flowModel.connect(risk,heat).issue,'cycle');
+assert.equal(flowModel.connect(source,memory).issue,'memory');
+assert.equal(flowModel.connect(heat,memory).issue,'incoming');
+assert.deepEqual(flowModel.inputFields(),['load','price']);
+assert.deepEqual(flowModel.fieldsAt(memory),['risk']);
+assert.equal(flowModel.setRounds(17).issue,'rounds');
+assert.equal(flowModel.setRounds(6).changed,true);
+const six=flowModel.snapshot();
+assert(flowModel.stepHistory(true));
+assert.equal(flowModel.rounds,2);
+assert(flowModel.stepHistory(false));
+assert.deepEqual(flowModel.snapshot(),six);
+assert(flowModel.removeNode(memory));
+assert.equal(flowModel.rounds,1);
+assert(flowModel.stepHistory(true));
+assert.equal(flowModel.rounds,6);
+assert(flowModel.arrange());
+for(const edge of flowModel.graph.edges.filter(e=>flowModel.findNode(e.to).kind!=='memory'))
+  assert(flowModel.findNode(edge.from).x<flowModel.findNode(edge.to).x);
+const mergeModel=new GraphModel(graphs.parallel,experts);
+const mergeId=mergeModel.graph.nodes.find(n=>n.kind==='aggregate').id;
+assert.equal(mergeModel.setNodeField(mergeId,'mode','merge').changed,true);
+assert(mergeModel.flow);
+assert.equal(mergeModel.rounds,1);
+assert(mergeModel.stepHistory(true));
+assert(!mergeModel.flow);
+assert.deepEqual(mergeModel.snapshot(),graphs.parallel);
 
 // Named variants persist topology snapshots and never replace the model's
 // shared expert metadata. Loading and undo use the ordinary graph history.

@@ -3,10 +3,11 @@
 
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {StudioViewModel, expertDraft, preset} from '../ui/view-model.mjs';
+import {StudioViewModel, expertDraft, preset, parseNamedQuery} from '../ui/view-model.mjs';
 import {createDesktopApi} from '../ui/desktop-api.mjs';
 import {createViews} from '../ui/views.mjs';
 import {errorMessage} from '../ui/messages.mjs';
+import graphTools from '../ui/graph-model.js';
 
 const project = () => ({
   project: {name: 'Inbox', graph: {nodes:[{id:1}], edges:[]}, experts: []}, recent: []
@@ -337,4 +338,146 @@ test('device picker and actual summary are localized and omit unknown measuremen
     assert.notEqual(errorMessage(code,(en,ru)=>en),errorMessage('runtime',(en,ru)=>en));
     assert.notEqual(errorMessage(code,(en,ru)=>ru),errorMessage('runtime',(en,ru)=>ru));
   }
+});
+
+const signalExpert = {id:1,name:'Sensor',kind:'signal',inputs:['load','ambient'],labels:['heat'],epochs:2,width:64,params:10};
+const replyExpert = {id:2,name:'Reply',kind:'reply',inputs:[],labels:['<eos>','check','tracking'],epochs:2,width:32,params:20};
+const flowProject=()=>({project:{name:'Flow',experts:[signalExpert,replyExpert],
+  graph:graphTools.buildFlowTemplate([signalExpert,replyExpert]),
+  demoScenario:'network',exampleInput:'{"load":0.72,"ambient":0.38,"text":"urgent package"}'},recent:[]});
+
+test('expert kind and width are sent to the correct CSV and training commands', async ()=>{
+  const calls=[];
+  const vm=new StudioViewModel((cmd,args)=>{
+    calls.push([cmd,args]);
+    if(cmd==='csv')return {name:'signal.csv',rows:8};
+    return flowProject();
+  },undefined,'auto',graphTools);
+  await vm.load('new',{});
+  const draft=expertDraft();
+  draft.kind='signal';
+  draft.width=128;
+  assert.equal(await vm.chooseData(draft),true);
+  assert.deepEqual(calls.at(-1),['csv',{kind:'signal'}]);
+  await vm.editExpert('add',draft);
+  assert.equal(calls.at(-1)[1].kind,'signal');
+  assert.equal(calls.at(-1)[1].width,128);
+  const existing=expertDraft({...signalExpert,config:preset('fast'),samples:8});
+  assert.equal(existing.width,64);
+  await vm.editExpert('train',existing);
+  assert(!Object.hasOwn(calls.at(-1)[1],'width'));
+  assert.equal(expertDraft().width,32);
+});
+
+test('flow input example and prediction retain actual text, values and executed nodes',async()=>{
+  let request;
+  const result={labels:[],probabilities:[],values:{heat:.125},text:'check tracking',rounds:2,
+    trace:[{id:1,round:1},{id:2,round:1},{id:1,round:2},{id:2,round:2}],active:20,total:30,elapsed_ms:2};
+  const vm=new StudioViewModel((cmd,args)=>{
+    if(cmd==='predict'){request=args;return {result,rss:20};}
+    if(cmd==='evaluate')return {task:'signal',systems:[{mae:.1,rmse:.2,total:2}]};
+    return flowProject();
+  },undefined,'auto',graphTools);
+  await vm.load('demo',{scenario:'network'},'fallback');
+  assert(vm.isFlowTarget());
+  assert.deepEqual(vm.inputFields(),['ambient','load']);
+  assert.equal(vm.text,vm.project.exampleInput);
+  vm.setComparison('1');
+  assert.equal(vm.compare,'');
+  await vm.predict(vm.text);
+  assert.equal(request.compare,null);
+  assert.equal(request.text,vm.project.exampleInput);
+  assert.deepEqual(vm.output.result,result);
+  assert.deepEqual(vm.active,[1,2]);
+  assert.equal((await vm.evaluate(true)).task,'signal');
+  vm.selectSystem('1');
+  assert(vm.isFlowTarget());
+  assert.deepEqual(vm.inputFields(),['load','ambient']);
+  assert.equal(vm.inputExample(),'{"load":0.5,"ambient":0.5}');
+});
+
+test('HREN views show numerical values, generated text, rounds and held-out task metrics',()=>{
+  const esc=value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+  const views=createViews({
+    t:(en,ru)=>en,esc,
+    icon:()=>'',button:(id,label)=>`<button data-action="${id}">${label}</button>`,
+    mini:()=>'',opt:(v,label)=>`<option value="${v}">${label}</option>`,
+    field:(label,body)=>`<label>${label}${body}</label>`,
+    num:String,bytes:String,pct:value=>(value*100).toFixed(2)+'%',kindName:String
+  });
+  const result={labels:[],probabilities:[],values:{risk:-.125,margin:.75},text:'<action>',rounds:2,
+    trace:[{round:1,kind:'memory',values:{heat:0}},{round:2,kind:'expert',expert:2,text:'preview',text_truncated:true}],
+    active:20,total:30,elapsed_ms:1.2};
+  const model={project:flowProject().project,output:{result,rss:10},evaluation:null,previous:null,
+    target:'graph',worker:{},text:'{"load":0.7,"ambient":-0.2}',compare:'',chat:[],isFlowTarget:()=>true,inputFields:()=>['load','ambient'],inputExample:()=> '{"load":0.5,"ambient":0.5}',namedQuery:()=>({load:0.7,ambient:-0.2})};
+  const html=views.resultPanel(model);
+  assert.match(html,/-0\.125/);
+  assert.match(html,/0\.75/);
+  assert.match(html,/&lt;action&gt;/);
+  assert.match(html,/Round 1/);
+  assert.match(html,/Round 2/);
+  assert.match(html,/preview/);
+  assert.doesNotMatch(html,/%/);
+  const play=views.playground(model);
+  assert.doesNotMatch(play,/id="compare"/);
+  assert.match(play,/type="number" min="-1" max="1" step="any" required data-named-input="load" value="0.7"/);
+  assert.match(play,/data-named-input="ambient" value="-0.2"/);
+  assert.match(play,/<details id="queryAdvanced" >/);
+  assert.match(play,/data-named-text/);
+  assert.match(play,/id="query"/);
+  assert.match(play,/Use example input/);
+  assert.match(play,/Demo test set/);
+  const evaluation=views.resultPanel({...model,evaluation:{task:'signal',labels:['risk'],systems:[{
+    mae:.01,rmse:.02,total:4,elapsed_ms:1.1,fields:[{mae:.01,rmse:.02}]}],skipped:1,skippedNames:['<old>']}});
+  assert.match(evaluation,/MAE/);
+  assert.match(evaluation,/RMSE/);
+  assert.match(evaluation,/0\.01000/);
+  assert.match(evaluation,/&lt;old&gt;/);
+  assert.doesNotMatch(evaluation,/%/);
+  const textEvaluation=views.resultPanel({...model,evaluation:{task:'reply',systems:[{accuracy:.75,correct:3,total:4,elapsed_ms:1.1}]}});
+  assert.match(textEvaluation,/Exact match/);
+  assert.match(textEvaluation,/75\.00%/);
+});
+
+test('named input edits preserve other channels and invalid drafts without coercion',async()=>{
+  const text='quote " and comma, braces { } and backslash \\';
+  const base={load:0.72,ambient:0.38,extra:-0.5,text};
+  assert.deepEqual(parseNamedQuery(JSON.stringify(base)),base);
+  assert.deepEqual(parseNamedQuery(''),{});
+  assert.equal(parseNamedQuery('{"load":0.2,"load":0.8}'),null);
+  assert.equal(parseNamedQuery('{"load":0.2,"extra":{"x":1,"x":2}}'),null);
+  assert.equal(parseNamedQuery('{"load":1e999}'),null);
+  assert.equal(parseNamedQuery('{"load":'),null);
+  assert.equal(parseNamedQuery('[]'),null);
+
+  const vm=new StudioViewModel(cmd=>cmd==='predict'?{result:{trace:[{id:1}],values:{heat:0.5}},rss:1}:flowProject(),
+    undefined,'auto',graphTools);
+  await vm.load('demo',{scenario:'network'});
+  vm.setQuery(JSON.stringify(base));
+  await vm.predict(vm.text);
+  assert(vm.output);
+  assert(vm.setNamedInput('load','-0.2'));
+  assert.equal(vm.output,null);
+  assert.deepEqual(JSON.parse(vm.text),{...base,load:-.2});
+  assert(vm.setNamedInput('load','2'));
+  assert.equal(JSON.parse(vm.text).load,2);
+  assert(vm.setNamedInput('load','0x1'));
+  assert.equal(JSON.parse(vm.text).load,'0x1'); // invalid decimal remains invalid
+  assert(vm.setNamedInput('load','0'));
+  assert.equal(JSON.parse(vm.text).load,0);
+  assert(vm.setNamedInput('load',''));
+  assert(!Object.hasOwn(JSON.parse(vm.text),'load')); // a missing field is never zero
+  assert(vm.setNamedInput('text','changed'));
+  assert.equal(JSON.parse(vm.text).text,'changed');
+  assert.equal(JSON.parse(vm.text).extra,-.5);
+
+  const malformed='{"load":0.2,"load":0.8}';
+  vm.setQuery(malformed);
+  assert(!vm.setNamedInput('ambient','0.7'));
+  assert.equal(vm.text,malformed);
+  vm.setQuery('{"load":0.1,"ambient":"invalid","extra":0.25}');
+  assert(vm.setNamedInput('load','0.4'));
+  assert.equal(JSON.parse(vm.text).ambient,'invalid');
+  vm.useInputExample();
+  assert.deepEqual(JSON.parse(vm.text),{load:.72,ambient:.38,extra:.25,text:'urgent package'});
 });

@@ -17,12 +17,112 @@
     return id;
   };
 
-  const TEMPLATE_MINIMUMS = Object.freeze({ single: 1, sequential: 2, parallel: 2, routed: 2, hierarchical: 3 });
+  const TEMPLATE_MINIMUMS = Object.freeze({ single: 1, sequential: 2, parallel: 2, routed: 2, hierarchical: 3, flow: 1 });
+  const isNumericExpert = expert => ['signal', 'signal-classifier'].includes(expert?.kind);
+  const isFlowExpert = expert => isNumericExpert(expert) || expert?.kind === 'reply';
+  const outputFields = expert => expert?.kind === 'reply' ? [] : expert?.labels || [];
+
+  function isFlowGraph(graph, experts = []) {
+    return graph?.rounds != null || Boolean(graph?.nodes.some(n => n.kind === 'memory' || n.mode === 'merge' ||
+      (n.kind === 'expert' && isFlowExpert(experts.find(e => e.id === n.expert)))));
+  }
+
+  function nodeFields(graph, experts, id, visited = new Set()) {
+    if (visited.has(id)) return [];
+    const node = graph.nodes.find(n => n.id === id);
+    if (!node) return [];
+    if (node.kind === 'expert') return outputFields(experts.find(e => e.id === node.expert));
+    if (node.kind !== 'aggregate' && node.kind !== 'memory' && node.kind !== 'output') return [];
+    const path = new Set(visited).add(id);
+    return [...new Set(graph.edges.filter(e => e.to === id).flatMap(e => nodeFields(graph, experts, e.from, path)))];
+  }
+
+  function externalFields(graph, experts) {
+    const input = graph.nodes.find(n => n.kind === 'input');
+    if (!input) return [];
+    const fields = new Set();
+    for (const edge of graph.edges.filter(e => e.from === input.id)) {
+      const node = graph.nodes.find(n => n.id === edge.to);
+      const expert = node?.kind === 'expert' && experts.find(e => e.id === node.expert);
+      if (!isNumericExpert(expert)) continue;
+      const wired = new Set(graph.edges.filter(e => e.to === node.id && e.from !== input.id)
+        .flatMap(e => nodeFields(graph, experts, e.from)));
+      for (const name of expert.inputs || []) if (!wired.has(name)) fields.add(name);
+    }
+    return [...fields].sort();
+  }
+
+  function buildFlowTemplate(experts) {
+    if (!experts.length) return null;
+    const graph = { nodes: [], edges: [], rounds: 1 };
+    const add = (kind, extra = {}) => {
+      const id = nextId(graph);
+      graph.nodes.push({ id, kind, x: 0, y: graph.nodes.length * DY, ...extra });
+      return id;
+    };
+    const link = (from, to) => graph.edges.push({ from, to });
+    const input = add('input');
+    let textSource = input;
+    const producers = [];
+    // Replies pass actual text; text classifiers expose their class names.
+    const textExperts = experts.filter(e => !isNumericExpert(e))
+      .sort((a, b) => Number(b.kind === 'reply') - Number(a.kind === 'reply'));
+    for (const expert of textExperts) {
+      const node = add('expert', { expert: expert.id });
+      link(textSource, node);
+      if (expert.kind === 'reply') textSource = node;
+      else producers.push({ node, expert, fields: outputFields(expert) });
+    }
+    const pending = experts.filter(isNumericExpert);
+    while (pending.length) {
+      // Prefer experts whose named inputs are not produced by another
+      // pending expert. Cyclic dependencies require explicit memory nodes.
+      const index = pending.findIndex(expert => !pending.some(other => other !== expert &&
+        outputFields(other).some(name => (expert.inputs || []).includes(name))));
+      const expert = pending.splice(index < 0 ? 0 : index, 1)[0];
+      const node = add('expert', { expert: expert.id });
+      const needed = new Set(expert.inputs || []), supplied = new Set();
+      for (const source of producers.slice().reverse()) {
+        if (source.fields.some(name => needed.has(name) && !supplied.has(name)) &&
+            source.fields.every(name => !supplied.has(name))) {
+          link(source.node, node);
+          source.fields.forEach(name => supplied.add(name));
+        }
+      }
+      if (!needed.size || [...needed].some(name => !supplied.has(name))) link(input, node);
+      producers.push({ node, expert, fields: outputFields(expert) });
+    }
+    const sinks = graph.nodes.filter(n => n.kind === 'expert' && !graph.edges.some(e => e.from === n.id));
+    const groups = new Map(), endpoints = [];
+    for (const sink of sinks) {
+      const expert = experts.find(e => e.id === sink.expert);
+      const fields = outputFields(expert);
+      // Compatible parallel outputs can be averaged before joining the
+      // output's disjoint channels. Replies remain text endpoints.
+      if (!fields.length) { endpoints.push(sink.id); continue; }
+      const key = JSON.stringify([expert.kind === 'signal' ? 'numeric' : 'categorical', fields]);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(sink.id);
+    }
+    for (const group of groups.values()) {
+      if (group.length === 1) endpoints.push(group[0]);
+      else {
+        const aggregate = add('aggregate', { mode: 'mean' });
+        group.forEach(id => link(id, aggregate));
+        endpoints.push(aggregate);
+      }
+    }
+    const output = add('output');
+    endpoints.forEach(id => link(id, output));
+    return arrangeGraph(graph);
+  }
 
   function buildTemplate(type, experts, routerKeyword = 'urgent') {
     const graph = { nodes: [], edges: [] };
     const minimum = TEMPLATE_MINIMUMS[type];
     if (!minimum || experts.length < minimum) return null;
+    if (type === 'flow') return buildFlowTemplate(experts);
+    if (experts.some(isFlowExpert)) return null;
     function add(kind, col, y, extra = {}) {
       const id = nextId(graph);
       graph.nodes.push({ id, kind, x: col * DX, y, ...extra });
@@ -73,8 +173,9 @@
     const result = copy(graph);
     const depth = new Map(), degree = new Map(result.nodes.map(n => [n.id, 0]));
     const children = new Map(result.nodes.map(n => [n.id, []]));
+    const memories = new Set(result.nodes.filter(n => n.kind === 'memory').map(n => n.id));
     for (const e of result.edges) {
-      if (!degree.has(e.from) || !degree.has(e.to)) continue;
+      if (!degree.has(e.from) || !degree.has(e.to) || memories.has(e.to)) continue;
       degree.set(e.to, degree.get(e.to) + 1); children.get(e.from).push(e.to);
     }
     const queue = result.nodes.filter(n => degree.get(n.id) === 0).map(n => n.id);
@@ -100,21 +201,34 @@
     }
     return result;
   }
-  function connectionIssue(graph, fromId, toId, p = 0) {
+  function connectionIssue(graph, fromId, toId, p = 0, experts = []) {
     const from = graph.nodes.find(n => n.id === fromId), to = graph.nodes.find(n => n.id === toId);
     if (!from || !to || fromId === toId) return 'self';
     if (![0, 1].includes(p) || (p !== 0 && from.kind !== 'router')) return 'types';
-    const raw = from.kind === 'input' || from.kind === 'router';
-    const prediction = from.kind === 'expert' || from.kind === 'aggregate';
-    if (!(raw && ['expert', 'router'].includes(to.kind)) &&
-        !(prediction && ['expert', 'aggregate', 'output'].includes(to.kind))) return 'types';
+    const flow = isFlowGraph(graph, experts);
+    if (flow) {
+      if (from.kind === 'output' || to.kind === 'input') return 'types';
+      if (to.kind === 'memory') {
+        const expert = experts.find(e => e.id === from.expert);
+        if (from.kind !== 'expert' || (expert && !isNumericExpert(expert))) return 'memory';
+      }
+      if (from.kind === 'memory' && !['expert', 'aggregate', 'output'].includes(to.kind)) return 'types';
+    } else {
+      const raw = from.kind === 'input' || from.kind === 'router';
+      const prediction = from.kind === 'expert' || from.kind === 'aggregate';
+      if (!(raw && ['expert', 'router'].includes(to.kind)) &&
+          !(prediction && ['expert', 'aggregate', 'output'].includes(to.kind))) return 'types';
+    }
     if (graph.edges.some(e => e.from === fromId && e.to === toId && port(e) === p)) return 'duplicate';
-    if (to.kind !== 'aggregate' && graph.edges.some(e => e.to === toId)) return 'incoming';
+    const multiple = flow ? ['expert', 'aggregate', 'output'].includes(to.kind) : to.kind === 'aggregate';
+    if (!multiple && graph.edges.some(e => e.to === toId)) return 'incoming';
     if (from.kind === 'router' && graph.edges.some(e => e.from === fromId && port(e) === p)) return 'branch';
     if (graph.edges.length >= 256) return 'limit';
+    if (to.kind === 'memory') return null;
+    const memories = new Set(graph.nodes.filter(n => n.kind === 'memory').map(n => n.id));
     const seen = new Set([toId]), queue = [toId];
     for (const id of queue) {
-      for (const e of graph.edges.filter(e => e.from === id)) {
+      for (const e of graph.edges.filter(e => e.from === id && !memories.has(e.to))) {
         if (e.to === fromId) return 'cycle';
         if (!seen.has(e.to)) { seen.add(e.to); queue.push(e.to); }
       }
@@ -193,6 +307,7 @@
   // A joint mixture has exactly one input, one output, and a single
   // aggregation of independent expert predictions on shared classes.
   function parallelExpertIds(graph, experts, aggregateId) {
+    if (isFlowGraph(graph, experts)) return null;
     const input = graph.nodes.filter(n => n.kind === 'input');
     const output = graph.nodes.filter(n => n.kind === 'output');
     const aggregate = graph.nodes.filter(n => n.kind === 'aggregate');
@@ -238,6 +353,11 @@
 
     // The graph is a read-only view. Use snapshot() for a mutable copy.
     get graph() { return this.#graph; }
+    get flow() { return isFlowGraph(this.#graph, this.#experts); }
+    get hasMemory() { return this.#graph.nodes.some(n => n.kind === 'memory'); }
+    get rounds() { return this.#graph.rounds ?? 1; }
+    inputFields() { return externalFields(this.#graph, this.#experts); }
+    fieldsAt(id) { return nodeFields(this.#graph, this.#experts, id); }
     get canUndo() { return this.#history.length > 0; }
     get canRedo() { return this.#future.length > 0; }
     snapshot() { return copy(this.#graph); }
@@ -315,18 +435,26 @@
     }
 
     template(type, routerKeyword = 'urgent') {
-      return buildTemplate(type, this.expertPool(TEMPLATE_MINIMUMS[type] || 1), routerKeyword);
+      const min = TEMPLATE_MINIMUMS[type] || 1;
+      if (type === 'flow') return buildTemplate(type, this.expertPool(min), routerKeyword);
+      const eligible = this.#experts.filter(e => !isFlowExpert(e));
+      const selected = this.expertPool(min).filter(e => !isFlowExpert(e));
+      const chosen = selected.length >= min ? selected : [
+        ...selected, ...eligible.filter(e => !selected.some(s => s.id === e.id))
+      ];
+      return buildTemplate(type, chosen, routerKeyword);
     }
 
     autoConnect() {
       const included = this.expertPool();
-      const replacement = buildTemplate(included.length === 1 ? 'single' : 'parallel', included);
+      const type = this.flow || included.some(isFlowExpert) ? 'flow' : included.length === 1 ? 'single' : 'parallel';
+      const replacement = buildTemplate(type, included);
       return replacement ? this.replace(replacement) : false;
     }
 
     addNodeIssue(kind, expertId) {
       if (this.#graph.nodes.length >= 96) return 'nodeLimit';
-      if (!['input', 'output', 'router', 'aggregate', 'expert'].includes(kind)) return 'types';
+      if (!['input', 'output', 'router', 'aggregate', 'expert', 'memory'].includes(kind)) return 'types';
       if (['input', 'output'].includes(kind) && this.#graph.nodes.some(n => n.kind === kind)) return 'terminal';
       if (kind === 'expert' && !this.expertAvailable(expertId)) return 'expert';
       return null;
@@ -345,8 +473,12 @@
       const node = { id: nextId(this.#graph), kind, x, y };
       if (kind === 'expert') node.expert = expertId;
       if (kind === 'router') node.keyword = routerKeyword;
-      if (kind === 'aggregate') node.mode = 'mean';
-      if (!this.#edit(next => next.nodes.push(node))) return {};
+      if (kind === 'aggregate') node.mode = this.flow ? 'merge' : 'mean';
+      if (!this.#edit(next => {
+        next.nodes.push(node);
+        if (kind === 'memory') next.rounds = Math.max(2, next.rounds ?? 1);
+        else if (isFlowGraph(next, this.#experts) && next.rounds == null) next.rounds = 1;
+      })) return {};
       return { node: this.findNode(node.id) };
     }
 
@@ -354,6 +486,7 @@
       return this.#edit(next => {
         next.nodes = next.nodes.filter(n => n.id !== id);
         next.edges = next.edges.filter(e => e.from !== id && e.to !== id);
+        if (!next.nodes.some(n => n.kind === 'memory') && next.rounds != null) next.rounds = 1;
       });
     }
 
@@ -362,7 +495,7 @@
     }
 
     connect(from, to, p = 0) {
-      const issue = connectionIssue(this.#graph, from, to, p);
+      const issue = connectionIssue(this.#graph, from, to, p, this.#experts);
       if (issue) return { issue };
       const edge = this.findNode(from).kind === 'router' ? { from, to, port: p } : { from, to };
       return this.#edit(next => next.edges.push(edge)) ? { edge } : {};
@@ -374,13 +507,21 @@
       if (field === 'keyword' && node.kind === 'router') {
         if (typeof value !== 'string' || new TextEncoder().encode(value).length > 512) return { issue: 'keyword' };
       } else if (field === 'mode' && node.kind === 'aggregate') {
-        if (!['mean', 'vote', 'mixture'].includes(value)) return { issue: 'field' };
+        if (!['mean', 'vote', 'mixture', 'merge'].includes(value)) return { issue: 'field' };
         if (value === 'mixture' && !this.mixtureInfo(id)?.trained) return { issue: 'mixture' };
       } else if (field === 'expert' && node.kind === 'expert') {
         if (!this.expertAvailable(value, id)) return { issue: 'expert' };
       } else return { issue: 'field' };
-      const changed = this.#edit(next => { next.nodes.find(n => n.id === id)[field] = value; });
+      const changed = this.#edit(next => {
+        next.nodes.find(n => n.id === id)[field] = value;
+        if (isFlowGraph(next, this.#experts) && next.rounds == null) next.rounds = 1;
+      });
       return { changed };
+    }
+
+    setRounds(rounds) {
+      if (!this.hasMemory || !Number.isInteger(rounds) || rounds < 1 || rounds > 16) return { issue: 'rounds' };
+      return { changed: this.#edit(next => { next.rounds = rounds; }) };
     }
 
     beginMove(id) {
@@ -416,7 +557,7 @@
 
   const model = Object.freeze({
     W, H, clamp, port, edgeKey, TEMPLATE_MINIMUMS, VARIANT_LIMIT,
-    buildTemplate, arrangeGraph, connectionIssue, parallelExpertIds, mixtureMatches,
+    buildTemplate, buildFlowTemplate, isFlowGraph, isFlowExpert, isNumericExpert, externalFields, nodeFields, arrangeGraph, connectionIssue, parallelExpertIds, mixtureMatches,
     GraphModel, TopologyVariants
   });
   if (typeof window !== 'undefined') window.HrenGraphModel = model;

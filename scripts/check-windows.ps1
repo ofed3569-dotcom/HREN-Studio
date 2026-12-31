@@ -133,7 +133,8 @@ try {
         $report = Get-Content -LiteralPath $reportFile -Raw | ConvertFrom-Json
         $frames = @('home','builder','properties','experts','playground','active','settings','about','builder-ru',
             'experts-ru','wizard-ru','custom-ru','playground-ru','settings-ru','about-ru','home-ru',
-            'variants','mixture','comparison','replies','gate-ru','checkpoints-ru')
+            'variants','mixture','comparison','replies','gate-ru','checkpoints-ru','network-builder','network-experts','network-result','network-active','network-ru',
+            'network-evaluation','text-flow-builder','text-flow-result','text-flow-evaluation','signal-profile','reply-data')
         if ($report.ok -ne $true -or $null -eq $report.issues -or @($report.issues).Count -ne 0 -or
             ($report.frames -join ',') -cne ($frames -join ',') -or
             $report.width -lt 900 -or $report.height -lt 500 -or [math]::Abs($report.scale - 1.5) -gt 0.02) {

@@ -15,12 +15,55 @@ export function expertDraft(expert) {
     source: expert?.samples ? 'current' : 'example',
     profile: expert ? 'custom' : 'balanced',
     config: expert ? {...expert.config} : preset('balanced'),
+    width: expert?.width ?? 32,
     csv: null
   };
 }
 
 const TRAINING_COMMANDS = new Set(['add', 'train', 'resume', 'trainMixture']);
 const TRAINING_DEVICES = new Set(['auto', 'cpu', 'gpu']);
+
+
+// JSON.parse accepts duplicate keys, but the flow engine rejects ambiguous
+// channels. Refuse to rewrite such a draft from the numerical form.
+function uniqueJsonKeys(source) {
+  const stack = [];
+  for (let i=0; i<source.length; i++) {
+    const ch=source[i];
+    if (ch==='{') stack.push({keys:new Set(), wantsKey:true});
+    else if (ch==='[') stack.push(null);
+    else if (ch==='}' || ch===']') stack.pop();
+    else if (ch===',' && stack.at(-1)) stack.at(-1).wantsKey=true;
+    else if (ch==='"') {
+      let end=i+1;
+      while (end<source.length && source[end]!=='"') end+=source[end]==='\\'?2:1;
+      const object=stack.at(-1);
+      if (object?.wantsKey) {
+        const name=JSON.parse(source.slice(i,end+1));
+        if (object.keys.has(name)) return false;
+        object.keys.add(name);
+        object.wantsKey=false;
+      }
+      i=end;
+    }
+  }
+  return true;
+}
+
+export function parseNamedQuery(text) {
+  const source=text.trim();
+  if (!source) return {};
+  try {
+    const parsed=JSON.parse(source, (_key,value)=>{
+      if (typeof value==='number' && !Number.isFinite(value)) throw new RangeError('number');
+      return value;
+    });
+    if (!parsed || typeof parsed!=='object' || Array.isArray(parsed) || !uniqueJsonKeys(source)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
 
 export class StudioViewModel {
   state = {recent: []};
@@ -43,10 +86,12 @@ export class StudioViewModel {
   #pending = false;
   #training = null;
   #trainingPreference;
+  #flowTools;
 
-  constructor(request, busyMessage = () => 'busy', trainingPreference = 'auto') {
+  constructor(request, busyMessage = () => 'busy', trainingPreference = 'auto', flowTools = null) {
     this.#request = request;
     this.busyMessage = busyMessage;
+    this.#flowTools = flowTools;
     this.#trainingPreference = TRAINING_DEVICES.has(trainingPreference) ? trainingPreference : 'auto';
   }
 
@@ -62,6 +107,56 @@ export class StudioViewModel {
     if (!TRAINING_DEVICES.has(device) || (device === 'gpu' && !this.trainingGpuAvailable)) return false;
     this.#trainingPreference = device;
     return true;
+  }
+
+  isFlowTarget(target = this.target) {
+    if (!this.project || !this.#flowTools) return false;
+    return target === 'graph' ? this.#flowTools.isFlowGraph(this.project.graph, this.project.experts) :
+      this.#flowTools.isFlowExpert(this.project.experts.find(e => String(e.id) === target));
+  }
+
+  inputFields(target = this.target) {
+    if (!this.project || !this.#flowTools) return [];
+    if (target === 'graph') return this.#flowTools.externalFields(this.project.graph, this.project.experts);
+    const expert = this.project.experts.find(e => String(e.id) === target);
+    return this.#flowTools.isNumericExpert(expert) ? expert.inputs || [] : [];
+  }
+
+  inputExample(target = this.target) {
+    if (!this.isFlowTarget(target)) return '';
+    const fields = this.inputFields(target);
+    const example = target === 'graph' ? this.project.exampleInput : null;
+    if (!fields.length) return example == null ? '' : typeof example === 'string' ? example : JSON.stringify(example);
+    let known = example;
+    if (typeof known === 'string') {
+      try { known = JSON.parse(known); } catch { known = null; }
+    }
+    const values = Object.fromEntries(fields.map(name => [name, Number.isFinite(known?.[name]) ? known[name] : 0.5]));
+    if (typeof known?.text === 'string') values.text = known.text;
+    return JSON.stringify(values);
+  }
+
+  namedQuery() { return parseNamedQuery(this.text); }
+
+  setNamedInput(name, raw) {
+    if (name!=='text' && !this.inputFields().includes(name)) return false;
+    const values=this.namedQuery();
+    if (!values) return false;
+    if (raw==='') delete values[name];
+    else {
+      const decimal=/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw);
+      const value=name==='text' || !decimal || !Number.isFinite(Number(raw)) ? raw : Number(raw);
+      // A computed own property also handles special field names safely.
+      Object.defineProperty(values,name,{value,enumerable:true,configurable:true,writable:true});
+    }
+    this.setQuery(JSON.stringify(values));
+    return true;
+  }
+
+  useInputExample() {
+    const example=this.inputExample();
+    const named=this.inputFields().length && parseNamedQuery(example);
+    this.setQuery(named ? JSON.stringify({...this.namedQuery(),...named}) : example);
   }
 
   async #exclusive(action) {
@@ -105,7 +200,8 @@ export class StudioViewModel {
       const state = await this.#request(command, payload);
       if (!state) return null;
       this.#adopt(state, ['demo','new','recover'].includes(command));
-      this.text = initialText;
+      const example = this.project?.exampleInput;
+      this.text = example == null ? initialText : typeof example === 'string' ? example : JSON.stringify(example);
       this.chat = [];
       return state;
     });
@@ -130,6 +226,8 @@ export class StudioViewModel {
       try {
         const payload = {...args, graph: this.project.graph};
         if (training) payload.device = this.trainingDevice;
+        if (command === 'add') payload.width = args.width ?? 32;
+        else if (command === 'train') delete payload.width;
         const result = await this.#request(command, payload);
         if (result) this.#adopt(result, true);
         return result;
@@ -163,7 +261,7 @@ export class StudioViewModel {
 
   async chooseData(draft) {
     return this.#exclusive(async () => {
-      const file = await this.#request('csv');
+      const file = await this.#request('csv', {kind: draft.kind});
       if (!file) return false;
       draft.source = 'csv';
       draft.csv = file;
@@ -227,17 +325,36 @@ export class StudioViewModel {
     this.#invalidate();
     this.replies = [];
     this.project.graph = graph;
+    if (this.isFlowTarget('graph')) this.compare = '';
     this.dirty = true;
   }
 
   selectSystem(target) {
-    if (this.target !== target) this.#invalidate();
-    this.target = target;
+    if (this.target !== target) {
+      const wasNumeric = this.inputFields().length > 0;
+      this.#invalidate();
+      this.target = target;
+      const fields = this.inputFields();
+      if (this.isFlowTarget()) {
+        this.compare = '';
+        if (fields.length) {
+          let current;
+          try { current = JSON.parse(this.text); } catch { current = null; }
+          if (!current || !fields.every(name => Number.isFinite(current[name]))) this.text = this.inputExample();
+        }
+      }
+      if (wasNumeric && !fields.length && target !== 'chat' && target !== 'reply') {
+        try {
+          const previous = JSON.parse(this.text);
+          if (previous && typeof previous === 'object') this.text = typeof previous.text === 'string' ? previous.text : this.inputExample();
+        } catch { /* Plain text remains the current query. */ }
+      }
+    }
   }
 
   setComparison(id) {
     if (this.compare !== id) this.#invalidate();
-    this.compare = id;
+    this.compare = this.isFlowTarget('graph') ? '' : id;
   }
 
   setQuery(text) {
@@ -251,7 +368,7 @@ export class StudioViewModel {
       const revision = this.#revision;
       const {target, compare, project} = this;
       const graphMode = target === 'graph';
-      const baseline = graphMode && compare ? Number(compare) : null;
+      const baseline = graphMode && !this.isFlowTarget(target) && compare ? Number(compare) : null;
       const data = await this.#request('predict', {
         text, graph: project.graph, single: graphMode ? null : Number(target), compare: baseline
       });
@@ -260,7 +377,7 @@ export class StudioViewModel {
       if (this.output) this.previous = this.output;
       this.evaluation = null;
       this.output = {...data, text, target, compare: baseline};
-      this.active = graphMode ? data.result.trace.map(step => step.id) : [];
+      this.active = graphMode ? [...new Set((data.result.trace || []).map(step => step.id))] : [];
       return data;
     });
   }
