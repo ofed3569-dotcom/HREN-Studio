@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::mem::size_of;
 
+pub mod mixture;
+
 const FORMAT_VERSION: u32 = 1;
 const BINS: usize = 256;
 const HIDDEN: usize = 32;
@@ -278,6 +280,10 @@ impl Network {
             labels.len() >= 2,
             "Training requires at least two distinct labels"
         );
+        Ok(Self::initialize(kind, labels, seed, input))
+    }
+
+    fn initialize(kind: &str, labels: Vec<String>, seed: u64, input: usize) -> Self {
         let classes = labels.len();
         let layout = Layout::new(input, classes);
         let mut weights = vec![0.0; layout.params];
@@ -290,7 +296,7 @@ impl Network {
         for weight in &mut weights[layout.output_weights..layout.output_bias] {
             *weight = uniform_weight(&mut rng_state, output_bound);
         }
-        Ok(Self {
+        Self {
             labels,
             kind: kind.to_owned(),
             epochs: 0,
@@ -301,7 +307,7 @@ impl Network {
             second_moment: vec![0.0; layout.params],
             adam_steps: 0,
             rng_state,
-        })
+        }
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -473,9 +479,23 @@ impl Network {
         forward: &Forward,
         gradient: &mut [f32],
     ) -> f32 {
+        let mut deltas = forward.probabilities;
+        deltas[target] -= 1.0;
+        self.accumulate_logits_gradient(layout, input, forward, &deltas, gradient);
+        // Cross-entropy from logits remains finite when the target probability underflows.
+        forward.max_score - forward.scores[target] + forward.log_sum
+    }
+
+    fn accumulate_logits_gradient(
+        &self,
+        layout: &Layout,
+        input: &[(usize, f32)],
+        forward: &Forward,
+        deltas: &[f32],
+        gradient: &mut [f32],
+    ) {
         let mut hidden_delta = [0.0; HIDDEN];
-        for class in 0..self.labels.len() {
-            let delta = forward.probabilities[class] - if class == target { 1.0 } else { 0.0 };
+        for (class, &delta) in deltas[..self.labels.len()].iter().enumerate() {
             gradient[layout.output_bias + class] += delta;
             let start = layout.output_weights + class * HIDDEN;
             for (h, hidden_delta) in hidden_delta.iter_mut().enumerate() {
@@ -493,8 +513,6 @@ impl Network {
                 gradient[start + h] += value * delta;
             }
         }
-        // Cross-entropy from logits remains finite when the target probability underflows.
-        forward.max_score - forward.scores[target] + forward.log_sum
     }
 
     fn apply_gradient(&mut self, gradient: &[f32], count: usize, cfg: &Config) -> Result<()> {
