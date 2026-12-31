@@ -9,13 +9,65 @@ export function preset(profile) {
   return {epochs, batch: 16, optimizer: 'adam', rate: .01, checkpoint: 0, accumulation: 1};
 }
 
+export const ARCHITECTURE_CAPACITIES = Object.freeze({
+  compact: Object.freeze([32]),
+  medium: Object.freeze([128, 64]),
+  deep: Object.freeze([256, 128, 64]),
+  large: Object.freeze([2048, 1024, 512]),
+  high: Object.freeze([4096, 2048, 1024])
+});
+const RESIDUAL_CAPACITIES = Object.freeze({
+  compact: Object.freeze([32, 32]),
+  medium: Object.freeze([128, 128, 128]),
+  deep: Object.freeze([512, 512, 512]),
+  large: Object.freeze([2048, 2048, 2048]),
+  high: Object.freeze([3072, 3072, 3072])
+});
+
+export function capacityLayers(name,family='dense') {
+  return (family==='residual'?RESIDUAL_CAPACITIES:ARCHITECTURE_CAPACITIES)[name]?.slice();
+}
+
+export function validateArchitecture(architecture) {
+  return Boolean(architecture && ['dense', 'residual'].includes(architecture.family) &&
+    ['tanh', 'relu', 'leaky_relu'].includes(architecture.activation) &&
+    Array.isArray(architecture.layers) && architecture.layers.length >= 1 && architecture.layers.length <= 32 &&
+    architecture.layers.every(width => Number.isInteger(width) && width >= 1 && width <= 32768) &&
+    (architecture.family!=='residual' || (architecture.layers.length>=2 &&
+      architecture.layers.every(width=>width===architecture.layers[0]))));
+}
+
+export function parseLayerWidths(text) {
+  if(typeof text!=='string')return null;
+  const values = text.split(',').map(piece => piece.trim());
+  if (!values.every(value => /^\d+$/.test(value))) return null;
+  const layers = values.map(Number);
+  return validateArchitecture({family:'dense', activation:'tanh', layers}) ? layers : null;
+}
+
+export function expertArchitecture(expert) {
+  const architecture = expert?.architecture;
+  return validateArchitecture(architecture) ?
+    {family:architecture.family, activation:architecture.activation, layers:architecture.layers.slice()} :
+    {family:'dense', activation:'tanh', layers:[expert?.width ?? 32]};
+}
+
+export function capacityFor(layers,family='dense') {
+  return Object.entries(family==='residual'?RESIDUAL_CAPACITIES:ARCHITECTURE_CAPACITIES).find(([,candidate]) =>
+    candidate.length===layers.length && candidate.every((width,i)=>width===layers[i]))?.[0] || 'custom';
+}
+
 export function expertDraft(expert) {
+  const architecture = expertArchitecture(expert);
   return {
     id: expert?.id, kind: expert?.kind ?? 'hybrid', name: expert?.name ?? '',
     source: expert?.samples ? 'current' : 'example',
     profile: expert ? 'custom' : 'balanced',
     config: expert ? {...expert.config} : preset('balanced'),
     width: expert?.width ?? 32,
+    architecture,
+    capacity: capacityFor(architecture.layers,architecture.family),
+    layerText: architecture.layers.join(', '),
     csv: null
   };
 }
@@ -65,6 +117,15 @@ export function parseNamedQuery(text) {
   }
 }
 
+export function trainingPosition(progress) {
+  const hasRows=Number.isFinite(progress.epochRows)&&Number.isFinite(progress.epochTotal)&&progress.epochTotal>0;
+  const rows=hasRows?Math.max(0,Math.min(progress.epochRows,progress.epochTotal)):0;
+  const position=Math.min(progress.total,progress.done+(hasRows?rows/progress.epochTotal:0));
+  const eta=hasRows&&position>0&&Number.isFinite(progress.elapsed)?
+    Math.max(0,progress.elapsed*(progress.total-position)/position):progress.eta;
+  return {position,eta,hasRows,rows};
+}
+
 export class StudioViewModel {
   state = {recent: []};
   project = null;
@@ -87,6 +148,10 @@ export class StudioViewModel {
   #training = null;
   #trainingPreference;
   #flowTools;
+  #estimateRevision = 0;
+  estimate = null;
+  estimateStatus = 'idle';
+  estimateError = '';
 
   constructor(request, busyMessage = () => 'busy', trainingPreference = 'auto', flowTools = null) {
     this.#request = request;
@@ -105,7 +170,10 @@ export class StudioViewModel {
 
   setTrainingDevice(device) {
     if (!TRAINING_DEVICES.has(device) || (device === 'gpu' && !this.trainingGpuAvailable)) return false;
-    this.#trainingPreference = device;
+    if(this.#trainingPreference!==device) {
+      this.#trainingPreference = device;
+      this.invalidateEstimate();
+    }
     return true;
   }
 
@@ -159,6 +227,43 @@ export class StudioViewModel {
     this.setQuery(named ? JSON.stringify({...this.namedQuery(),...named}) : example);
   }
 
+  invalidateEstimate() {
+    this.#estimateRevision++;
+    this.estimate = null;
+    this.estimateStatus = 'idle';
+    this.estimateError = '';
+  }
+
+  async estimateExpert(draft) {
+    const revision = ++this.#estimateRevision;
+    const architecture = draft.architecture ?? expertArchitecture(draft);
+    this.estimate = null;
+    this.estimateError = '';
+    if (!validateArchitecture(architecture)) {
+      this.estimateStatus = 'invalid';
+      return null;
+    }
+    this.estimateStatus = 'pending';
+    const payload = {
+      kind:draft.kind, source:draft.source,
+      architecture:structuredClone(architecture), config:{...draft.config}, device:this.trainingDevice
+    };
+    if (draft.id != null) payload.id = draft.id;
+    if (draft.csv) payload.csv = structuredClone(draft.csv);
+    try {
+      const result = await this.#request('estimate', payload);
+      if (revision !== this.#estimateRevision) return null;
+      this.estimate = result;
+      this.estimateStatus = 'ready';
+      return result;
+    } catch (error) {
+      if (revision !== this.#estimateRevision) return null;
+      this.estimateStatus = 'error';
+      this.estimateError = error?.message || String(error);
+      return null;
+    }
+  }
+
   async #exclusive(action) {
     if (this.#pending) throw new Error(this.busyMessage());
     this.#pending = true;
@@ -170,6 +275,7 @@ export class StudioViewModel {
   }
 
   #adopt(state, dirty) {
+    this.invalidateEstimate();
     this.state = state;
     this.project = state.project;
     this.dirty = dirty;
@@ -226,8 +332,18 @@ export class StudioViewModel {
       try {
         const payload = {...args, graph: this.project.graph};
         if (training) payload.device = this.trainingDevice;
-        if (command === 'add') payload.width = args.width ?? 32;
-        else if (command === 'train') delete payload.width;
+        delete payload.capacity;
+        delete payload.layerText;
+        if (command === 'add') {
+          if (args.architecture != null) {
+            if (!validateArchitecture(args.architecture)) throw new RangeError('architecture');
+            payload.architecture = structuredClone(args.architecture);
+            delete payload.width;
+          } else payload.width = args.width ?? 32;
+        } else if (command === 'train') {
+          delete payload.width;
+          delete payload.architecture;
+        }
         const result = await this.#request(command, payload);
         if (result) this.#adopt(result, true);
         return result;
@@ -265,6 +381,7 @@ export class StudioViewModel {
       if (!file) return false;
       draft.source = 'csv';
       draft.csv = file;
+      this.invalidateEstimate();
       return true;
     });
   }

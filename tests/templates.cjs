@@ -296,6 +296,31 @@ assert(mergeModel.stepHistory(true));
 assert(!mergeModel.flow);
 assert.deepEqual(mergeModel.snapshot(),graphs.parallel);
 
+// Reply budgets are optional, survive layout/history, and reset to the
+// engine's default without introducing a field on old graphs.
+const replyModel=new GraphModel(automatic,flowExperts);
+assert(replyModel.hasReply);
+assert.equal(replyModel.replyTokens,64);
+assert(!Object.hasOwn(replyModel.graph,'reply_tokens'));
+assert.equal(replyModel.setReplyTokens(0).issue,'replyTokens');
+assert.equal(replyModel.setReplyTokens(65).issue,'replyTokens');
+assert.equal(replyModel.setReplyTokens(1.5).issue,'replyTokens');
+assert.equal(replyModel.setReplyTokens(12).changed,true);
+const replyVariant=replyModel.snapshot();
+assert.equal(replyVariant.reply_tokens,12);
+assert.equal(arrangeGraph(replyVariant).reply_tokens,12);
+assert(replyModel.stepHistory(true));
+assert.equal(replyModel.replyTokens,64);
+assert(!Object.hasOwn(replyModel.graph,'reply_tokens'));
+assert(replyModel.stepHistory(false));
+assert.deepEqual(replyModel.snapshot(),replyVariant);
+assert.equal(replyModel.setReplyTokens(64).changed,true);
+assert(!Object.hasOwn(replyModel.graph,'reply_tokens'));
+assert(replyModel.stepHistory(true));
+assert.equal(replyModel.replyTokens,12);
+assert(!mergeModel.hasReply);
+assert.equal(mergeModel.setReplyTokens(12).issue,'replyTokens');
+
 // Named variants persist topology snapshots and never replace the model's
 // shared expert metadata. Loading and undo use the ordinary graph history.
 async function testVariants() {

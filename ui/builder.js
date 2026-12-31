@@ -84,7 +84,7 @@
         <div class="hb-stage" tabindex="0" aria-label="${t('Graph canvas', 'Полотно графа')}">
           <div class="hb-world"><svg class="hb-wires" aria-label="${t('Connections', 'Связи')}"></svg><div class="hb-nodes"></div></div>
           <div class="hb-empty"></div>
-          <div class="hb-canvas-top"><span class="hb-canvas-tag"><i></i><span class="hb-graph-type"></span></span><span class="hb-count"></span><label class="hb-rounds-control" hidden>${t('Rounds', 'Раунды')}<select data-hb-rounds aria-label="${t('Execution rounds', 'Число раундов')}">${Array.from({length:16},(_,i)=>`<option value="${i+1}">${i+1}</option>`).join('')}</select></label></div>
+          <div class="hb-canvas-top"><span class="hb-canvas-tag"><i></i><span class="hb-graph-type"></span></span><span class="hb-count"></span><label class="hb-rounds-control" hidden>${t('Rounds', 'Раунды')}<select data-hb-rounds aria-label="${t('Execution rounds', 'Число раундов')}">${Array.from({length:16},(_,i)=>`<option value="${i+1}">${i+1}</option>`).join('')}</select></label><label class="hb-reply-control" hidden title="${t('Limit per reply expert, from 1 to 64 tokens','Предел для каждого эксперта-генератора: от 1 до 64 токенов')}">${t('Reply tokens','Токены ответа')}<input type="number" min="1" max="64" step="1" data-hb-reply-tokens aria-label="${t('Maximum reply tokens','Предел токенов ответа')}"></label></div>
           <div class="hb-zoom">${tool('zoom-out', 'minus', 'Zoom out', 'Уменьшить')}<button type="button" class="ghost hb-zoom-value" data-hb-action="zoom-reset" title="${t('Reset zoom', 'Сбросить масштаб')}">100%</button>${tool('zoom-in', 'plus', 'Zoom in', 'Увеличить')}<span class="hb-divider"></span>${tool('fit', 'fit', 'Fit to view', 'Вписать граф')}</div>
           <div class="hb-pan-hint">${t('Drag to pan · Wheel to zoom', 'Перетаскивание · Масштаб колёсиком')}</div>
         </div><aside class="hb-inspector" aria-label="${t('Node properties', 'Свойства узлов')}"><div class="hb-inspector-content"></div></aside>
@@ -219,7 +219,7 @@
         if (expert) {
           const inputs = isNumericExpert(expert) ? (expert.inputs || []).join(', ') : tr('Text', 'Текст');
           const outputs = expert.kind === 'reply' ? tr('Generated text', 'Сгенерированный текст') : (expert.labels || []).join(', ');
-          fields += `<div class="hb-summary">${propertyRow(tr('Type', 'Тип'), api.kindName(expert.kind))}${propertyRow(tr('Width', 'Ширина'), expert.width || 32)}${propertyRow(tr('Parameters', 'Параметры'), Number(expert.params || 0).toLocaleString())}${propertyRow(tr('Input fields', 'Входные поля'), inputs)}${propertyRow(tr('Outputs', 'Выходные поля'), outputs)}${expert.kind === 'reply' ? propertyRow(tr('Vocabulary','Словарь'), (expert.labels || []).length) : ''}</div>`;
+          fields += `<div class="hb-summary">${propertyRow(tr('Type', 'Тип'), api.kindName(expert.kind))}${propertyRow(tr('Architecture', 'Архитектура'), api.architectureDescription ? api.architectureDescription(expert) : (expert.architecture?.layers || [expert.width || 32]).join(' → '))}${propertyRow(tr('Parameters', 'Параметры'), Number(expert.params || 0).toLocaleString())}${propertyRow(tr('Input fields', 'Входные поля'), inputs)}${propertyRow(tr('Outputs', 'Выходные поля'), outputs)}${expert.kind === 'reply' ? propertyRow(tr('Vocabulary','Словарь'), (expert.labels || []).length) : ''}</div>`;
         }
       } else if (node.kind === 'router') {
         fields = `<label class="hb-field">${t('Keyword', 'Ключевое слово')}<input data-hb-field="keyword" value="${esc(node.keyword || '')}" placeholder="${t('Enter keyword', 'Введите слово')}"/></label><p class="hb-field-note">${t('Matches a substring without regard to case.', 'Ищет подстроку без учёта регистра.')}</p><div class="hb-branches"><div><i></i>${t('Keyword found', 'Есть совпадение')}</div><div><i></i>${t('Otherwise', 'Иначе')}</div></div>`;
@@ -254,6 +254,9 @@
       const rounds = app.querySelector('.hb-rounds-control');
       rounds.hidden = !model.hasMemory;
       rounds.querySelector('select').value = String(model.rounds);
+      const reply = app.querySelector('.hb-reply-control');
+      reply.hidden = !model.hasReply;
+      reply.querySelector('input').value = String(model.replyTokens);
       app.querySelector('.hb-count').textContent = `${model.graph.nodes.length} ${tr('nodes', 'узл.')} · ${model.graph.edges.length} ${tr('links', 'св.')}`;
       app.querySelector('.hb-footer-count').textContent = `${experts.length} ${tr('experts available', 'доступных экспертов')}`;
       button('undo').disabled = !model.canUndo; button('redo').disabled = !model.canRedo;
@@ -515,6 +518,12 @@
       if (openMenu && !menuLayer.contains(event.target) && !event.target.closest('[data-hb-action="templates"], [data-hb-action="variants"], [data-hb-action="add-menu"]')) closeMenu();
     }
     function onFieldChange(event) {
+      if (event.target.hasAttribute('data-hb-reply-tokens')) {
+        const { changed, issue } = model.setReplyTokens(Number(event.target.value));
+        if (issue) { api.notify(issues[issue]); event.target.value = String(model.replyTokens); }
+        else if (changed) publish();
+        return;
+      }
       if (event.target.hasAttribute('data-hb-rounds')) {
         const { changed, issue } = model.setRounds(Number(event.target.value));
         if (issue) { api.notify(issues[issue]); event.target.value = String(model.rounds); }
@@ -534,7 +543,7 @@
     }
     function pointerDown(event) {
       if (drag || (event.button !== 0 && event.button !== 1)) return;
-      if (event.target.closest('.hb-zoom, .hb-empty-action, .hb-rounds-control')) return;
+      if (event.target.closest('.hb-zoom, .hb-empty-action, .hb-rounds-control, .hb-reply-control')) return;
       closeMenu();
       if (document.activeElement?.matches('[data-hb-field="keyword"]')) document.activeElement.blur();
       const p = event.target.closest('[data-hb-port]'), node = event.target.closest('[data-hb-node]'), edge = event.target.closest('[data-hb-edge]');
@@ -585,6 +594,7 @@
       cycle: tr('A cycle must pass through a memory node.', 'Цикл должен проходить через узел памяти.'),
       memory: tr('Connect a numeric expert directly to memory.', 'Подключите числового эксперта непосредственно к памяти.'),
       rounds: tr('Choose between 1 and 16 rounds.', 'Выберите от 1 до 16 раундов.'),
+      replyTokens: tr('Choose a reply limit from 1 to 64 tokens.', 'Выберите предел ответа от 1 до 64 токенов.'),
       nodeLimit: tr('The graph can contain up to 96 nodes.', 'В графе может быть до 96 узлов.'),
       terminal: tr('This terminal is already on the canvas.', 'Такой узел уже есть на графе.'),
       expert: tr('The expert is unavailable or already on the canvas.', 'Эксперт недоступен или уже есть на графе.'),
@@ -628,7 +638,7 @@
       }
     }
     function onWheel(event) {
-      if (event.target.closest('.hb-rounds-control')) return;
+      if (event.target.closest('.hb-rounds-control, .hb-reply-control')) return;
       event.preventDefault();
       const rect = stage.getBoundingClientRect();
       zoom(Math.exp(-clamp(event.deltaY, -150, 150) * 0.0025), event.clientX - rect.left, event.clientY - rect.top);

@@ -229,6 +229,15 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
 
     vm.dirty=false;go('home');await act('demo-text');
     check(vm.project.demoScenario==='text-flow'&&vm.project.experts.length===2&&vm.project.experts.every(e=>e.kind==='reply'),'Learned text chain');
+    await wait(380);
+    const replyTokens=view.querySelector('[data-hb-reply-tokens]');
+    const initialTokens=vm.project.graph.reply_tokens??64;
+    check(replyTokens?.getClientRects().length>0&&Number(replyTokens.value)===initialTokens,'Reply token limit visible');
+    const chosenTokens=initialTokens===8?12:8;
+    replyTokens.value=String(chosenTokens);replyTokens.dispatchEvent(new Event('change',{bubbles:true}));
+    check(vm.project.graph.reply_tokens===chosenTokens,'Set reply token limit');
+    window.canvasTest.action('undo');check((vm.project.graph.reply_tokens??64)===initialTokens,'Undo reply token limit');
+    window.canvasTest.action('redo');check(vm.project.graph.reply_tokens===chosenTokens,'Redo reply token limit');
     await wait(380);await frame('text-flow-builder');
     go('playground');await act('run');
     check(vm.output?.result.text?.trim()==='check tracking','Generated action from composed text experts');
@@ -240,14 +249,19 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
     await frame('text-flow-evaluation');
 
     go('experts');await act('add');$('expertName').value='Sensor';await act('kind-signal');await act('next');await act('next');
-    const capacity=$('expertWidth');capacity.value='64';capacity.dispatchEvent(new Event('change',{bubbles:true}));
-    await act('device-cpu');check($('expertWidth')===capacity&&capacity.value==='64','New signal capacity preserved');
+    const capacity=$('architectureCapacity');capacity.value='custom';capacity.dispatchEvent(new Event('change',{bubbles:true}));
+    const layers=$('architectureLayers');layers.value='512, 256';layers.dispatchEvent(new Event('input',{bubbles:true}));
+    $('architectureActivation').value='relu';$('architectureActivation').dispatchEvent(new Event('change',{bubbles:true}));
+    await act('device-cpu');check($('architectureLayers')===layers&&layers.value==='512, 256','New signal architecture preserved');
+    for(let i=0;i<30&&vm.estimateStatus!=='ready';i++)await wait(100);
+    check(vm.estimate?.fits&&vm.estimate.params>100000&&vm.estimate.architecture.layers.join(',')==='512,256','Larger architecture resource estimate fits');
+    $('architectureEstimate').scrollIntoView({block:'end'});
     await frame('signal-profile');
     const capacityStart=dialog.querySelector('[data-action=start]').getBoundingClientRect();
     check(capacityStart.bottom<=innerHeight&&capacityStart.top>0,'New profile primary action visible');
     await act('profile-fast');await act('start');
     const newSignal=vm.project.experts.at(-1);
-    check(newSignal.kind==='signal'&&newSignal.width===64&&newSignal.inputs?.length>0,'Train new numeric expert at selected width');
+    check(newSignal.kind==='signal'&&newSignal.architecture?.layers.join(',')==='512,256'&&newSignal.architecture.activation==='relu'&&newSignal.inputs?.length>0,'Train new numeric expert at selected architecture');
     await act('add');$('expertName').value='Response';await act('kind-reply');await act('next');
     check(dialog.textContent.includes('text,response'),'Reply CSV schema');
     await frame('reply-data');closeModal();

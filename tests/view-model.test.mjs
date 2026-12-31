@@ -3,7 +3,7 @@
 
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {StudioViewModel, expertDraft, preset, parseNamedQuery} from '../ui/view-model.mjs';
+import {StudioViewModel, expertDraft, preset, parseNamedQuery, expertArchitecture, validateArchitecture, parseLayerWidths, capacityFor, capacityLayers, ARCHITECTURE_CAPACITIES, trainingPosition} from '../ui/view-model.mjs';
 import {createDesktopApi} from '../ui/desktop-api.mjs';
 import {createViews} from '../ui/views.mjs';
 import {errorMessage} from '../ui/messages.mjs';
@@ -346,7 +346,7 @@ const flowProject=()=>({project:{name:'Flow',experts:[signalExpert,replyExpert],
   graph:graphTools.buildFlowTemplate([signalExpert,replyExpert]),
   demoScenario:'network',exampleInput:'{"load":0.72,"ambient":0.38,"text":"urgent package"}'},recent:[]});
 
-test('expert kind and width are sent to the correct CSV and training commands', async ()=>{
+test('expert kind and architecture are sent to the correct CSV and training commands', async ()=>{
   const calls=[];
   const vm=new StudioViewModel((cmd,args)=>{
     calls.push([cmd,args]);
@@ -356,17 +356,23 @@ test('expert kind and width are sent to the correct CSV and training commands', 
   await vm.load('new',{});
   const draft=expertDraft();
   draft.kind='signal';
-  draft.width=128;
+  draft.architecture={family:'dense',activation:'relu',layers:[512,256]};
   assert.equal(await vm.chooseData(draft),true);
   assert.deepEqual(calls.at(-1),['csv',{kind:'signal'}]);
   await vm.editExpert('add',draft);
   assert.equal(calls.at(-1)[1].kind,'signal');
+  assert.deepEqual(calls.at(-1)[1].architecture,draft.architecture);
+  assert(!Object.hasOwn(calls.at(-1)[1],'width'));
+  await vm.editExpert('add',{kind:'signal',width:128,source:'example'});
   assert.equal(calls.at(-1)[1].width,128);
+  assert(!Object.hasOwn(calls.at(-1)[1],'architecture'));
   const existing=expertDraft({...signalExpert,config:preset('fast'),samples:8});
   assert.equal(existing.width,64);
   await vm.editExpert('train',existing);
   assert(!Object.hasOwn(calls.at(-1)[1],'width'));
+  assert(!Object.hasOwn(calls.at(-1)[1],'architecture'));
   assert.equal(expertDraft().width,32);
+  assert.deepEqual(expertDraft().architecture,{family:'dense',activation:'tanh',layers:[32]});
 });
 
 test('flow input example and prediction retain actual text, values and executed nodes',async()=>{
@@ -480,4 +486,116 @@ test('named input edits preserve other channels and invalid drafts without coerc
   assert.equal(JSON.parse(vm.text).ambient,'invalid');
   vm.useInputExample();
   assert.deepEqual(JSON.parse(vm.text),{load:.72,ambient:.38,extra:.25,text:'urgent package'});
+});
+
+test('architecture choice supports arbitrary widths and residual equal-layer constraints',()=>{
+  const dense={family:'dense',activation:'leaky_relu',layers:[32768,17,1]};
+  assert(validateArchitecture(dense));
+  assert.deepEqual(parseLayerWidths('32768, 17, 1'),dense.layers);
+  assert.equal(parseLayerWidths('512, 0'),null);
+  assert.equal(parseLayerWidths('32769'),null);
+  assert.equal(parseLayerWidths('512.5'),null);
+  assert.equal(parseLayerWidths('512,'),null);
+  assert.equal(parseLayerWidths(Array.from({length:33},()=>32).join(',')),null);
+  assert(!validateArchitecture({family:'residual',activation:'relu',layers:[512,256]}));
+  assert(!validateArchitecture({family:'residual',activation:'relu',layers:[512]}));
+  assert(validateArchitecture({family:'residual',activation:'relu',layers:[512,512]}));
+  for(const name of Object.keys(ARCHITECTURE_CAPACITIES)){
+    assert(validateArchitecture({family:'residual',activation:'tanh',layers:capacityLayers(name,'residual')}));
+    assert.equal(capacityFor(capacityLayers(name,'residual'),'residual'),name);
+  }
+  assert.deepEqual(capacityLayers('large'),[2048,1024,512]);
+  assert.deepEqual(capacityLayers('high'),[4096,2048,1024]);
+  assert.deepEqual(expertArchitecture({width:256}),{family:'dense',activation:'tanh',layers:[256]});
+  const stored={family:'residual',activation:'relu',layers:[512,512,512]};
+  const draft=expertDraft({architecture:stored,width:32,config:preset('fast'),samples:2});
+  assert.deepEqual(draft.architecture,stored);
+  draft.architecture.layers[0]=1;
+  assert.equal(stored.layers[0],512);
+});
+
+test('resource estimates preserve requests and ignore stale results and errors',async()=>{
+  const pending=[];
+  const request=(cmd,payload)=>{
+    if(cmd==='estimate'){
+      let resolve,reject;
+      const promise=new Promise((yes,no)=>{resolve=yes;reject=no});
+      pending.push({payload,resolve,reject});
+      return promise;
+    }
+    return flowProject();
+  };
+  const vm=new StudioViewModel(request,undefined,'cpu',graphTools);
+  await vm.load('new',{});
+  const draft=expertDraft();
+  draft.kind='signal';
+  draft.source='csv';
+  draft.csv={name:'sensor.csv',rows:8};
+  const first=vm.estimateExpert(draft);
+  assert.equal(vm.estimateStatus,'pending');
+  assert.deepEqual(pending[0].payload,{kind:'signal',source:'csv',csv:{name:'sensor.csv',rows:8},
+    architecture:{family:'dense',activation:'tanh',layers:[32]},config:preset('balanced'),device:'cpu'});
+  draft.architecture={family:'dense',activation:'relu',layers:[512,256]};
+  const second=vm.estimateExpert(draft);
+  assert.deepEqual(pending[1].payload.architecture,draft.architecture);
+  const report={architecture:draft.architecture,params:132000,fits:true};
+  pending[1].resolve(report);
+  assert.deepEqual(await second,report);
+  pending[0].reject(Error('obsolete error'));
+  assert.equal(await first,null);
+  assert.equal(vm.estimateStatus,'ready');
+  assert.deepEqual(vm.estimate,report);
+  assert.equal(vm.estimateError,'');
+  const stale=vm.estimateExpert(draft);
+  vm.setTrainingDevice('auto');
+  pending[2].resolve({fits:false});
+  assert.equal(await stale,null);
+  assert.equal(vm.estimateStatus,'idle');
+  assert.equal(vm.estimate,null);
+  const failed=vm.estimateExpert(draft);
+  pending[3].reject(Error('Reduce model size'));
+  assert.equal(await failed,null);
+  assert.equal(vm.estimateStatus,'error');
+  assert.equal(vm.estimateError,'Reduce model size');
+  draft.architecture.layers=[0];
+  assert.equal(await vm.estimateExpert(draft),null);
+  assert.equal(vm.estimateStatus,'invalid');
+  assert.equal(pending.length,4);
+  const current=expertDraft({...signalExpert,id:1,samples:8,config:preset('fast')});
+  const existing=vm.estimateExpert(current);
+  assert.equal(pending[4].payload.id,1);
+  assert.equal(pending[4].payload.source,'current');
+  assert.deepEqual(pending[4].payload.architecture,{family:'dense',activation:'tanh',layers:[64]});
+  pending[4].resolve({fits:false});
+  assert.deepEqual(await existing,{fits:false});
+});
+
+test('resource estimate renders data and budget limits, errors and explicit suggestions',()=>{
+  const views=createViews({t:(en,ru)=>en,esc:String,num:String,bytes:x=>x==null?'—':x+' B',
+    button:(id,label)=>`<button data-action="${id}">${label}</button>`});
+  const architecture={family:'dense',activation:'relu',layers:[512,256]};
+  const estimate={architecture,inputs:4,outputs:2,rows:100,params:132000,modelBytes:1584000,
+    storageBytes:2200000,trainingRamBytes:3000000,ramAvailableBytes:4000000,fitsRam:true,
+    projectBytes:5000000,projectLimitBytes:10000000,fitsProject:true,
+    gpu:{available:true,adapter:'Test GPU',requiredBytes:500000,freeBytes:700000,batchRows:32,fits:true},
+    fits:true,work:13200000,estimatedDevice:'gpu',limits:{modelBytes:8000000},
+    suggested:{family:'dense',activation:'relu',layers:[256,128,64]}};
+  const html=views.resourceEstimate({estimateStatus:'ready',estimate,trainingDevice:'auto'},true,architecture);
+  assert.match(html,/132000/);
+  assert.match(html,/3000000 B \/ 4000000 B/);
+  assert.match(html,/500000 B \/ 700000 B/);
+  assert.match(html,/Test GPU/);
+  assert.match(html,/Estimated device GPU/);
+  assert.match(html,/13200000/);
+  assert.match(html,/data-action="architecture-suggested"/);
+  assert.match(views.resourceEstimate({estimateStatus:'ready',estimate:{...estimate,fits:false,fitsRam:false},trainingDevice:'cpu'},true,architecture),/Does not fit/);
+  assert.match(views.resourceEstimate({estimateStatus:'error',estimateError:'Invalid architecture'},true,architecture),/Invalid architecture/);
+  assert.match(views.resourceEstimate({estimateStatus:'error',estimateError:'Invalid architecture'},true,architecture),/data-action="estimateNow"/);
+});
+
+test('training position uses only reported within-epoch rows and keeps legacy progress',()=>{
+  assert.deepEqual(trainingPosition({done:2,total:10,elapsed:4,eta:16}),{position:2,eta:16,hasRows:false,rows:0});
+  assert.deepEqual(trainingPosition({done:2,total:10,epochRows:25,epochTotal:100,elapsed:9,eta:30}),
+    {position:2.25,eta:31,hasRows:true,rows:25});
+  assert.equal(trainingPosition({done:10,total:10,epochRows:100,epochTotal:100,elapsed:20}).position,10);
 });

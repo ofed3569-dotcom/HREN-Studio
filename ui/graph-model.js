@@ -356,6 +356,11 @@
     get flow() { return isFlowGraph(this.#graph, this.#experts); }
     get hasMemory() { return this.#graph.nodes.some(n => n.kind === 'memory'); }
     get rounds() { return this.#graph.rounds ?? 1; }
+    get hasReply() {
+      const replies = new Set(this.#experts.filter(e => e.kind === 'reply').map(e => e.id));
+      return this.#graph.nodes.some(n => n.kind === 'expert' && replies.has(n.expert));
+    }
+    get replyTokens() { return this.#graph.reply_tokens ?? 64; }
     inputFields() { return externalFields(this.#graph, this.#experts); }
     fieldsAt(id) { return nodeFields(this.#graph, this.#experts, id); }
     get canUndo() { return this.#history.length > 0; }
@@ -522,6 +527,14 @@
     setRounds(rounds) {
       if (!this.hasMemory || !Number.isInteger(rounds) || rounds < 1 || rounds > 16) return { issue: 'rounds' };
       return { changed: this.#edit(next => { next.rounds = rounds; }) };
+    }
+
+    setReplyTokens(tokens) {
+      if (!this.hasReply || !Number.isInteger(tokens) || tokens < 1 || tokens > 64) return { issue: 'replyTokens' };
+      return { changed: this.#edit(next => {
+        if (tokens === 64) delete next.reply_tokens;
+        else next.reply_tokens = tokens;
+      }) };
     }
 
     beginMove(id) {

@@ -1,6 +1,8 @@
 // Copyright (c) 2026 me@olegfed.ru
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-HREN-Commercial
 
+import {expertArchitecture, validateArchitecture} from './view-model.mjs';
+
 // Renderers are pure functions. The window adapter binds actions and owns focus.
 export function createViews({t, icon, button, mini, opt, field, num, bytes, pct, esc, kindName}) {
   function home({state}){
@@ -16,16 +18,57 @@ export function createViews({t, icon, button, mini, opt, field, num, bytes, pct,
      <div class="list">${state.recent.length?state.recent.map((f,i)=>button('recent-'+i,f,'file','ghost break')).join(''):`<p>${t('Projects you save or open will appear here.','Здесь появятся сохранённые и открытые проекты.')}</p>`}</div>${recovery}
     </section>`;
   }
+  function architectureFamily(value) {
+    return value==='residual' ? t('Residual MLP','Остаточная MLP') : t('Dense MLP','Полносвязная MLP');
+  }
+  function activationName(value) {
+    return {tanh:'tanh',relu:'ReLU',leaky_relu:'Leaky ReLU'}[value]||value;
+  }
+  function architectureDescription(expert,compact=false) {
+    const {family,activation,layers}=expertArchitecture(expert);
+    const sizes=compact&&layers.length>3 ? layers[0]+' → … → '+layers.at(-1)+' ('+layers.length+')' : layers.join(' → ');
+    return `${architectureFamily(family)} · ${activationName(activation)} · ${sizes}`;
+  }
+  function architectureLayers(expert,compact=false) {
+    const {layers}=expertArchitecture(expert);
+    return compact&&layers.length>3 ? layers[0]+' → … → '+layers.at(-1)+' ('+layers.length+')' : layers.join(' → ');
+  }
   function experts({project}){
     const rows=project.experts.map(e=>`<div class="expert-row">
       <div class="row"><span class="type">${icon(e.kind)}</span><div class="details"><strong class="truncate" title="${esc(e.name)}">${esc(e.name)}</strong><small class="truncate" title="${esc(kindName(e.kind))}">${esc(kindName(e.kind))}</small></div></div>
-      <div title="${t('Weights and optimizer buffers','Веса и память оптимизатора')}">${num(e.params)} <small>${t('params','парам.')}</small><br><small>${t('Width','Ширина')} ${num(e.width||32)} · ${bytes(e.bytes)} RAM</small></div>
+      <div title="${t('Weights and optimizer buffers','Веса и память оптимизатора')}">${num(e.params)} <small>${t('params','парам.')}</small><br><small class="break" title="${esc(architectureDescription(e))}">${esc(architectureLayers(e,true))} · ${bytes(e.bytes)} RAM</small></div>
       <div><span class="${e.remaining?'accent':'good'}">${e.remaining?t('Paused','Пауза'):t('Trained','Обучен')}</span><br><small>${t('Epochs','Эпохи')} · ${num(e.epochs)}</small></div>
       <div class="row actions">${button((e.remaining?'resume-':'train-')+e.id,e.remaining?t('Resume','Продолжить'):t('Train','Обучить'))}${button('test-'+e.id,t('Test','Тест'))}${mini('menu-'+e.id,'more',t('More actions','Другие действия'))}</div>
     </div>`).join('');
     return `<section class="page"><div class="row wrap between"><h1>${t('Experts','Эксперты')}</h1><div class="row">${button('import',t('Import Model','Импорт модели'),'down','ghost','title=".expert"')}${button('add',t('Add Expert','Добавить эксперта'),'plus','primary')}</div></div>
       ${rows?`<div class="expert-list">${rows}</div><div class="next">${button('go-builder',t('Open Builder','К конструктору'),'builder')}<small>${t('Connect trained experts or start from a template.','Соедините экспертов или выберите шаблон.')}</small></div>`:`<div class="center">${icon('experts')}<h2>${t('Train your first expert','Обучите первого эксперта')}</h2><p>${t('Use example data or a CSV of labeled text, numerical signals, or response pairs.','Выберите готовый пример или CSV с текстами и метками, числовыми сигналами либо парами ответов.')}</p></div>`}
     </section>`;
+  }
+  function resourceEstimate(vm,valid,architecture) {
+    const retry=button('estimateNow',t('Recalculate','Пересчитать'),'','ghost');
+    if(!valid)return `<div class="resource-state">${architecture?.family==='residual' ? t('Use equal hidden widths for residual layers and check training settings.','Для остаточной сети задайте одинаковые ширины слоёв и проверьте параметры обучения.') : t('Check layer widths and training settings.','Проверьте размеры слоёв и параметры обучения.')}</div>`;
+    if(vm.estimateStatus==='pending'||vm.estimateStatus==='idle')return `<div class="resource-state" role="status">${t('Estimating resource needs…','Оценка потребности в ресурсах…')}</div>`;
+    if(vm.estimateStatus==='error'||!vm.estimate)return `<div class="resource-state"><p class="error">${esc(vm.estimateError||t('Could not estimate resources.','Не удалось оценить ресурсы.'))}</p>${retry}</div>`;
+    const e=vm.estimate, g=e.gpu||{};
+    const budget=(required,available)=>`${bytes(required)} / ${bytes(available)}`;
+    const suggested=validateArchitecture(e.suggested)&&JSON.stringify(e.suggested)!==JSON.stringify(architecture);
+    return `<div class="row between resource-heading"><strong>${t('Resource estimate','Оценка ресурсов')}</strong><span class="${e.fits?'good':'error'}">${e.fits?t('Fits','Достаточно'):t('Does not fit','Недостаточно')}</span></div>
+      <small class="resource-spec break">${esc(architectureDescription({architecture:e.architecture||architecture},true))}${['cpu','gpu'].includes(e.estimatedDevice)?` · ${t('Estimated device','Расчётное устройство')} ${trainingDeviceName(e.estimatedDevice)}`:''}</small>
+      <div class="resource-metrics">
+        <div><small>${t('Parameters','Параметры')}</small><b>${num(e.params)}</b></div>
+        <div><small>${t('Training rows','Строки выборки')}</small><b>${num(e.rows)}</b></div>
+        <div><small>${t('Inputs / outputs','Входы / выходы')}</small><b>${num(e.inputs)} / ${num(e.outputs)}</b></div>
+        <div><small>${t('Model memory','Память модели')}</small><b>${bytes(e.modelBytes)}</b></div>
+        <div class="resource-wide ${e.fitsProject===false?'resource-warning':''}"><small>${t('Expert file estimate / limit','Файл эксперта / предел')}</small><b>${budget(e.storageBytes,e.limits?.modelBytes)}</b></div>
+        <div class="${e.fitsRam===false?'resource-warning':''}"><small>${t('Training RAM / available','ОЗУ обучения / доступно')}</small><b>${budget(e.trainingRamBytes,e.ramAvailableBytes)}</b></div>
+        <div class="${e.fitsProject===false?'resource-warning':''}"><small>${t('Project size / limit','Размер проекта / предел')}</small><b>${budget(e.projectBytes,e.projectLimitBytes)}</b></div>
+        ${Number.isFinite(e.work)?`<div class="resource-wide"><small>${t('Work per epoch (parameters × rows)','Нагрузка за эпоху (параметры × строки)')}</small><b>${num(e.work)}</b></div>`:''}
+      </div>
+      ${g.available?`<div class="resource-gpu ${vm.trainingDevice==='gpu'&&!g.fits?'resource-warning':''}"><strong class="break">GPU · ${esc(g.adapter||'')}</strong>
+        <small>${t('Required / free memory','Требуется / свободно')} · ${budget(g.requiredBytes,g.freeBytes)}${Number.isFinite(g.batchRows)?` · ${num(g.batchRows)} ${t('rows per batch','строк в пакете')}`:''}</small>
+        ${!g.fits&&vm.trainingDevice==='auto'?`<small>${t('Auto can use CPU for this configuration.','Авто может использовать CPU для этой конфигурации.')}</small>`:''}
+        </div>`:`<small>${t('Compatible training GPU unavailable.','Совместимый GPU для обучения недоступен.')}</small>`}
+      ${suggested?`<div class="row wrap resource-suggested"><small>${t('Fitting suggestion','Вариант по ресурсам')} · ${esc(architectureDescription({architecture:e.suggested},true))}</small>${button('architecture-suggested',t('Apply suggested','Применить'),'','ghost')}</div>`:''}`;
   }
   function trainingDeviceName(device) {
     return device === 'auto' ? t('Auto', 'Авто') : device === 'cpu' ? 'CPU' : device === 'gpu' ? 'GPU' : '—';
@@ -68,7 +111,7 @@ export function createViews({t, icon, button, mini, opt, field, num, bytes, pct,
       <p>RAM · ${bytes(hw.ram)}<br>${(hw.gpus||[]).map(g=>esc(g.name)+' · '+bytes(g.bytes)).join('<br>')||t('No graphics adapter reported','Сведения о графическом адаптере отсутствуют')}</p>
       ${worker.ready?`<div class="row wrap"><span>${t('Local text worker','Локальная генерация')}</span>${worker.cuda?`<label class="row"><input type="checkbox" id="cuda" ${cuda?'checked':''}>CUDA</label>`:'CPU'}${button('release',t('Unload models','Выгрузить модели'),'','',worker.loaded?'':'disabled')}</div>`:''}
       <div class="row">${button('logs',t('View session log','Открыть журнал сеанса'),'clock')}</div></div></details>
-      <div class="row wrap about-row">${button('about',t('About HREN Studio','О HREN Studio'),'','ghost')}<small>0.2.0 · Public Alpha</small></div></section>`;
+      <div class="row wrap about-row">${button('about',t('About HREN Studio','О HREN Studio'),'','ghost')}<small>0.3.0 · Public Alpha</small></div></section>`;
   }
   function scores(labels,values){
     const top=Math.max(...values);
@@ -211,5 +254,5 @@ export function createViews({t, icon, button, mini, opt, field, num, bytes, pct,
       </div>`;
   }
 
-  return {home, experts, settings, resultPanel, playground, trainingDeviceName, trainingHint, trainingPicker, trainingInfo, trainingSummary};
+  return {home, experts, settings, resultPanel, playground, architectureFamily, activationName, architectureDescription, architectureLayers, resourceEstimate, trainingDeviceName, trainingHint, trainingPicker, trainingInfo, trainingSummary};
 }

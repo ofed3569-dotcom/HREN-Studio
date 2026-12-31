@@ -1,7 +1,7 @@
 // Copyright (c) 2026 me@olegfed.ru
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-HREN-Commercial
 
-import {StudioViewModel, preset, expertDraft} from './view-model.mjs';
+import {StudioViewModel, preset, expertDraft, ARCHITECTURE_CAPACITIES, validateArchitecture, parseLayerWidths, expertArchitecture, capacityFor, capacityLayers, trainingPosition} from './view-model.mjs';
 import {createDesktopApi} from './desktop-api.mjs';
 import {createViews} from './views.mjs';
 import {errorMessage} from './messages.mjs';
@@ -127,6 +127,7 @@ function selectTrainingDevice(device){
   if(!vm.setTrainingDevice(device))throw Error(message(device==='gpu'?'gpu_unavailable':'device'));
   localStorage.trainingDevice=vm.trainingDevice;
   updateTrainingPickers();
+  if($('architectureEstimate'))scheduleEstimate();
 }
 function playground(){
   if(!vm.project)vm.selectSystem('chat');
@@ -180,7 +181,7 @@ async function save(copy=false){
 }
 function builder(){
   view.className='canvas';
-  cleanup=window.mountBuilder(view,{tr:t,escape:esc,icon,project:vm.project,active:vm.active,kindName,
+  cleanup=window.mountBuilder(view,{tr:t,escape:esc,icon,project:vm.project,active:vm.active,kindName,architectureFor:expertArchitecture,architectureDescription:screens.architectureDescription,
     onMount:window.previewMode?(api=>window.canvasTest=api):null,
     change:graph=>{vm.setGraph(graph);header()},
     validate:graph=>vm.validateGraph(graph),
@@ -195,13 +196,99 @@ function builder(){
     run:()=>{vm.selectSystem('graph');go('playground')},
     add:()=>{go('experts');wizard()},notify,confirm:ask});
 }
-let edit,step;
+let edit,step,estimateTimer,estimateJob=null,estimateInputValid=true;
+function resetEstimate(){
+  clearTimeout(estimateTimer);estimateJob=null;vm.invalidateEstimate();
+}
+function capacityOptions(){
+  const names={compact:t('Compact','Компактный'),medium:t('Medium','Средний'),deep:t('Deep','Глубокий'),large:t('Large','Большой'),high:t('High capacity','Высокая ёмкость')};
+  return Object.keys(ARCHITECTURE_CAPACITIES).map(name=>opt(name,names[name]+' · '+capacityLayers(name,edit.architecture.family).join(' → '),edit.capacity===name)).join('')+
+    opt('custom',t('Custom layers','Свои слои'),edit.capacity==='custom');
+}
+function architectureControls(){
+  const a=edit.architecture;
+  if(edit.id!=null)return `<div class="architecture-panel"><strong>${t('Fixed architecture','Фиксированная архитектура')}</strong><p class="break">${esc(screens.architectureDescription(edit))}</p><small>${t('Training keeps these weights and layers. Create another expert to change architecture.','Обучение сохраняет архитектуру и продолжает обучение весов. Для другой архитектуры создайте нового эксперта.')}</small></div>`;
+  return `<div class="architecture-panel"><strong>${t('Architecture and capacity','Архитектура и размер')}</strong>
+    ${field(t('Capacity','Размер модели'),`<select id="architectureCapacity">${capacityOptions()}</select>`)}
+    <div id="customArchitectureLayers" ${edit.capacity==='custom'?'':'hidden'}>${field(t('Hidden layer widths, separated by commas','Ширины скрытых слоёв через запятую'),`<input id="architectureLayers" value="${esc(edit.layerText)}" placeholder="512, 256" spellcheck="false">`)}<small>${t('1–32 layers, each 1–32,768 neurons.','1–32 слоя, от 1 до 32 768 нейронов в каждом.')}</small></div>
+    <div class="two architecture-selects">
+      ${field(t('Network','Сеть'),`<select id="architectureFamily">${['dense','residual'].map(f=>opt(f,screens.architectureFamily(f),a.family===f)).join('')}</select>`)}
+      ${field(t('Activation','Активация'),`<select id="architectureActivation">${['tanh','relu','leaky_relu'].map(v=>opt(v,screens.activationName(v),a.activation===v)).join('')}</select>`)}
+    </div><small id="architectureFamilyHint" ${a.family==='residual'?'':'hidden'}>${t('Residual MLP needs at least two equal-width hidden layers.','Остаточная MLP требует не менее двух скрытых слоёв одинаковой ширины.')}</small></div>`;
+}
+function refreshArchitectureControls(){
+  if(!$('architectureCapacity'))return;
+  $('architectureCapacity').innerHTML=capacityOptions();
+  $('architectureCapacity').value=edit.capacity;$('architectureLayers').value=edit.layerText;
+  $('customArchitectureLayers').hidden=edit.capacity!=='custom';
+  $('architectureFamily').value=edit.architecture.family;$('architectureActivation').value=edit.architecture.activation;
+  $('architectureFamilyHint').hidden=edit.architecture.family!=='residual';
+}
+function readArchitecture(showError=false){
+  if(edit.id!=null)return validateArchitecture(edit.architecture);
+  edit.capacity=$('architectureCapacity').value;
+  edit.layerText=$('architectureLayers').value;
+  const layers=edit.capacity==='custom'?parseLayerWidths(edit.layerText):capacityLayers(edit.capacity,$('architectureFamily').value);
+  const architecture={family:$('architectureFamily').value,activation:$('architectureActivation').value,layers};
+  edit.architecture.family=architecture.family;edit.architecture.activation=architecture.activation;
+  if(!validateArchitecture(architecture)){
+    $('architectureLayers').setCustomValidity(architecture.family==='residual'&&layers?
+      t('Use at least two equal-width hidden layers for a residual MLP.','Для остаточной MLP задайте не менее двух скрытых слоёв одинаковой ширины.'):
+      t('Enter 1–32 whole numbers from 1 to 32768, separated by commas.','Введите 1–32 целых числа от 1 до 32768 через запятую.'));
+    if(showError)$('architectureLayers').reportValidity();
+    return false;
+  }
+  $('architectureLayers').setCustomValidity('');
+  edit.architecture=architecture;
+  return true;
+}
+function estimateKey(){
+  return JSON.stringify([edit.id,edit.kind,edit.source,edit.csv,edit.architecture,edit.config,vm.trainingDevice]);
+}
+function updateEstimatePanel(){
+  const panel=$('architectureEstimate');
+  if(!panel)return;
+  panel.innerHTML=screens.resourceEstimate(vm,estimateInputValid,edit.architecture);
+  const start=dialog.querySelector('[data-action=start]');
+  if(start)start.disabled=!estimateInputValid||vm.estimateStatus==='pending'||vm.estimateStatus==='idle'||vm.estimateStatus==='error'||(vm.estimateStatus==='ready'&&!vm.estimate?.fits);
+}
+function requestEstimate(){
+  clearTimeout(estimateTimer);
+  if(!dialog.open||step!==3||!$('architectureEstimate'))return Promise.resolve(null);
+  estimateInputValid=readArchitecture()&&readConfig(false);
+  if(!estimateInputValid){resetEstimate();updateEstimatePanel();return Promise.resolve(null)}
+  const key=estimateKey();
+  if(estimateJob?.key===key)return estimateJob.promise;
+  const job={key,promise:null};
+  estimateJob=job;
+  job.promise=vm.estimateExpert(edit).then(result=>{
+    if(estimateJob===job&&dialog.open&&step===3&&$('architectureEstimate'))updateEstimatePanel();
+    return result;
+  });
+  updateEstimatePanel();
+  return job.promise;
+}
+function scheduleEstimate(){
+  if(!dialog.open||step!==3||!$('architectureEstimate'))return;
+  resetEstimate();
+  estimateInputValid=readArchitecture()&&readConfig(false);
+  updateEstimatePanel();
+  if(estimateInputValid)estimateTimer=setTimeout(()=>void requestEstimate(),120);
+}
+async function startTraining(){
+  if(!readArchitecture(true)||!readConfig(true))return;
+  const draft=edit,key=estimateKey();
+  const estimate=await requestEstimate();
+  if(edit!==draft||!dialog.open||step!==3||!$('architectureEstimate')||estimateKey()!==key||!estimate?.fits)return;
+  await training(edit.id?'train':'add',edit);
+}
+dialog.addEventListener('close',resetEstimate);
 function wizard(expert){
   edit=expertDraft(expert);
   wizardView(expert?2:1);
 }
 function wizardView(n){
-  step=n;
+  resetEstimate();step=n;
   let html='',title='';
   if(step===1){
     title=t('Create an expert','Создание эксперта');
@@ -229,29 +316,33 @@ function wizardView(n){
     title=t('Training profile','Режим обучения');
     const c=edit.config;
     const input=(key,label,min,max,inc=1)=>field(label,`<input type="number" id="cfg-${key}" min="${min}" max="${max}" step="${inc}" value="${c[key]}" required>`);
-    html=`<div class="segments">${Object.entries({fast:t('Fast','Быстро'),balanced:t('Balanced','Баланс'),quality:t('Quality','Качество'),custom:t('Custom','Вручную')}).map(([k,v])=>button('profile-'+k,v,'',edit.profile===k?'selected':'')).join('')}</div>
+    html=architectureControls()+`<div class="segments">${Object.entries({fast:t('Fast','Быстро'),balanced:t('Balanced','Баланс'),quality:t('Quality','Качество'),custom:t('Custom','Вручную')}).map(([k,v])=>button('profile-'+k,v,'',edit.profile===k?'selected':'')).join('')}</div>
       ${edit.profile==='custom'?`<div class="two">${input('epochs',t('Epochs','Эпохи'),1,1000)}${input('rate',t('Learning rate','Скорость обучения'),0.0000001,1,'any')}
       ${input('batch',t('Batch size','Размер пакета'),1,1024)}${field(t('Optimizer','Оптимизатор'),`<select id="cfg-optimizer">${opt('adam','Adam',c.optimizer==='adam')}${opt('sgd','SGD',c.optimizer==='sgd')}</select>`)}</div>
       <details><summary>${t('Advanced','Дополнительно')}</summary><div class="two">${input('accumulation',t('Batches per update','Пакетов на шаг'),1,1024)}${input('checkpoint',t('Save every N epochs','Сохранять через N эпох'),0,1000)}</div>
       <small>${t('0 disables periodic saves. Saves replace the checkpoint for this editing session.','0 отключает периодическую запись. Обновляется точка текущего сеанса проекта.')}</small></details>`:
       `<p>${t('Training epochs','Число эпох')} · ${c.epochs}</p>`}
-      ${!edit.id?field(t('Hidden width','Ширина скрытого слоя'),`<select id="expertWidth">${[32,64,128,256].map(n=>opt(n,String(n),edit.width===n)).join('')}</select>`):`<p class="small">${t('Hidden width','Ширина скрытого слоя')} · ${num(edit.width)}</p>`}
       <div class="training-device-field"><strong>${t('Training device','Устройство обучения')}</strong>${screens.trainingPicker(vm)}</div>
-      <p class="small break training-expert">${esc(edit.name)}</p>`;
+      <div class="resource-panel" id="architectureEstimate" aria-live="polite"></div>`;
   }
   const back=step>(edit.id?2:1)?button('back',t('Back','Назад'),'','ghost'):cancel();
   const next=step===3?button('start',t('Start training','Начать обучение'),'play','primary'):button('next',t('Continue','Далее'),'next','primary');
   modal(title,html,back+next,t('Step','Шаг')+' '+(edit.id?step-1:step)+' / '+(edit.id?3:4));
   $('expertName')?.focus();
+  if(step===3)scheduleEstimate();
 }
-function readConfig(){
-  if($('expertWidth'))edit.width=Number($('expertWidth').value);
+function readConfig(showError=true){
   if(edit.profile!=='custom')return true;
+  const next={};
   for(const key of Object.keys(edit.config)){
     const el=$('cfg-'+key);
-    if(!el.checkValidity()){if(el.closest('details'))el.closest('details').open=true;el.reportValidity();return false}
-    edit.config[key]=key==='optimizer'?el.value:Number(el.value);
+    if(!el.checkValidity()){
+      if(showError){if(el.closest('details'))el.closest('details').open=true;el.reportValidity()}
+      return false;
+    }
+    next[key]=key==='optimizer'?el.value:Number(el.value);
   }
+  edit.config=next;
   return true;
 }
 async function mutate(cmd,params){
@@ -265,7 +356,7 @@ async function training(cmd,args){
   const joint=cmd==='trainMixture';
   const title=joint?t('Neural mixture','Нейросетевая смесь'):args.name||vm.project.experts.find(e=>e.id===args.id)?.name;
   blocking=true;
-  modal(t('Training','Обучение')+' · '+title,`<progress id="progress"></progress><div class="training-backend" aria-live="polite"><span id="backendLabel">${t('Selected mode','Выбранный режим')}</span><strong class="break" id="backendName">${esc(requestedDevice())}</strong></div><p id="stat">${t('Preparing data…','Подготовка данных…')}</p><div class="metrics" id="meters"></div>`,button('stop',joint?t('Cancel and discard updates','Отменить изменения'):t('Stop and save checkpoint','Остановить и сохранить')),t('Final step','Последний шаг'));
+  modal(t('Training','Обучение')+' · '+title,`<progress id="progress"></progress><div class="training-backend" aria-live="polite"><span id="backendLabel">${t('Selected mode','Выбранный режим')}</span><strong class="break" id="backendName">${esc(requestedDevice())}</strong></div><p id="stat">${t('Preparing data…','Подготовка данных…')}</p><div class="metrics" id="meters"></div>${joint?'':`<small>${t('Stopping keeps only completed epochs.','При остановке сохраняются только завершённые эпохи.')}</small>`}`,button('stop',joint?t('Cancel and discard updates','Отменить изменения'):t('Stop and save checkpoint','Остановить и сохранить')),t('Final step','Последний шаг'));
   let running=true;
   const clock=x=>x==null?'—':x.toFixed(2)+t(' s',' с');
   async function poll(){
@@ -273,15 +364,16 @@ async function training(cmd,args){
     try{
       const p=await vm.trainingProgress();
       if(p&&running){
-        $('progress').max=p.total;$('progress').value=p.done;
-        $('stat').textContent=`${p.done} / ${p.total} · ${t('Loss','Потери')} ${p.loss?.toFixed(6)??'—'}`;
+        const position=trainingPosition(p);
+        $('progress').max=p.total;$('progress').value=position.position;
+        $('stat').textContent=`${p.done} / ${p.total} ${t('epochs','эпох')} · ${t('Loss','Потери')} ${p.loss?.toFixed(6)??'—'}${position.hasRows&&p.done<p.total?` · ${num(position.rows)} / ${num(p.epochTotal)} ${t('rows','строк')}`:''}`;
         const actual=screens.trainingInfo(p);
         if(actual){
           const label=t('Actual device','Фактическое устройство');
           if($('backendLabel').textContent!==label)$('backendLabel').textContent=label;
           if($('backendName').textContent!==actual.backend)$('backendName').textContent=actual.backend;
         }
-        $('meters').innerHTML=`<span>${t('Elapsed','Прошло')} <b>${clock(p.elapsed)}</b></span><span>${t('Remaining','Осталось')} <b>${clock(p.eta)}</b></span><span>RAM <b>${bytes(p.rss)}</b></span>${(actual?.memory||[]).map(({label,value})=>`<span>${esc(label)} <b>${esc(value)}</b></span>`).join('')}`;
+        $('meters').innerHTML=`<span>${t('Elapsed','Прошло')} <b>${clock(p.elapsed)}</b></span><span>${t('Remaining','Осталось')} <b>${clock(position.eta)}</b></span><span>RAM <b>${bytes(p.rss)}</b></span>${(actual?.memory||[]).map(({label,value})=>`<span>${esc(label)} <b>${esc(value)}</b></span>`).join('')}`;
       }
     }finally{if(running)setTimeout(()=>poll().catch(report),130)}
   }
@@ -297,7 +389,7 @@ async function training(cmd,args){
       notify(msg);log(msg);return;
     }
     const e=cmd==='add'?vm.project.experts.at(-1):vm.project.experts.find(e=>e.id===args.id);
-    const msg=s.stopped?t('Paused at a checkpoint','Остановлено с сохранением'):t('Training complete','Обучение завершено');
+    const msg=s.stopped?t('Paused at last completed epoch','Сохранена последняя завершённая эпоха'):t('Training complete','Обучение завершено');
     log(msg+' · '+e.name+' · '+t('Loss','Потери')+' '+(e.loss?.toFixed(6)??'—')+deviceNote);
     notify(msg+' · '+e.name+deviceNote);closeModal();
   }catch(e){
@@ -308,7 +400,7 @@ async function training(cmd,args){
 function expertMenu(e){
   const inputNames=e.inputs?.length?e.inputs.map(esc).join(' · '):t('Text','Текст');
   const outputs=e.kind==='reply'?t('Generated text','Сгенерированный текст')+' · '+num(e.labels?.length||0)+' '+t('tokens','токенов'):(e.labels||[]).map(esc).join(' · ');
-  modal(e.name,`<p class="break">${esc(kindName(e.kind))} · ${num(e.params)} ${t('parameters','параметров')}<br>${t('Hidden width','Ширина скрытого слоя')} · ${num(e.width||32)}<br>${t('Training examples','Примеры обучения')} · ${num(e.samples)}<br>${t('Loss','Потери')} · ${e.loss?.toFixed(6)??'—'}</p>
+  modal(e.name,`<p class="break">${esc(kindName(e.kind))} · ${num(e.params)} ${t('parameters','параметров')}<br>${t('Architecture','Архитектура')} · ${esc(screens.architectureDescription(e))}<br>${t('Training examples','Примеры обучения')} · ${num(e.samples)}<br>${t('Loss','Потери')} · ${e.loss?.toFixed(6)??'—'}</p>
     <div class="expert-channels"><small>${t('Inputs','Входы')} · ${inputNames}</small><small>${t('Outputs','Выходы')} · ${outputs}</small></div>
     <div class="menuList">${button('rename-'+e.id,t('Rename','Переименовать'),'edit','ghost')}${button('duplicate-'+e.id,t('Duplicate','Дублировать'),'copy','ghost')}
     ${button('export-'+e.id,t('Export model','Экспорт модели'),'up','ghost')}${button('remove-'+e.id,t('Remove','Удалить'),'trash','ghost danger')}</div>`);
@@ -387,7 +479,7 @@ async function about(){
   const [rights,license,notices]=await readNotices();
   if(page!=='settings'||dialog.open)return;
   modal(t('About HREN Studio','О HREN Studio'),`<div class="about stack">
-    <p>Hierarchical Recurrent Expert Network<br>0.2.0 · Public Alpha</p>
+    <p>Hierarchical Recurrent Expert Network<br>0.3.0 · Public Alpha</p>
     <p class="credit">${esc(rights.split('\n')[0])}</p>
     <strong class="terms">${t('GPLv3 + Commercial License','GPLv3 + коммерческая лицензия')}</strong>
     <p>${t('GNU GPLv3 allows commercial use and redistribution under its terms, without royalties. No warranty is provided to the extent permitted by law.','На условиях GNU GPLv3 программу можно распространять и использовать в бизнесе без отчислений. В пределах, разрешённых законом, программа предоставляется без гарантий.')}</p>
@@ -463,8 +555,17 @@ async function act(action){
       }
       wizardView(step+1);break;
     case 'back':wizardView(step-1);break;
-    case 'start':if(readConfig())await training(edit.id?'train':'add',edit);break;
-    case 'stop':if(await vm.stopTraining()&&dialog.open){const b=dialog.querySelector('[data-action=stop]');if(b){b.disabled=true;b.textContent=t('Finishing epoch…','Завершение эпохи…')}}break;
+    case 'start':await startTraining();break;
+    case 'estimateNow':resetEstimate();await requestEstimate();break;
+    case 'architecture':{
+      const suggestion=vm.estimate?.suggested;
+      if(arg==='suggested'&&validateArchitecture(suggestion)){
+        edit.architecture=structuredClone(suggestion);edit.capacity=capacityFor(suggestion.layers,suggestion.family);edit.layerText=suggestion.layers.join(', ');
+        refreshArchitectureControls();scheduleEstimate();
+      }
+      break;
+    }
+    case 'stop':if(await vm.stopTraining()&&dialog.open){const b=dialog.querySelector('[data-action=stop]');if(b){b.disabled=true;b.textContent=t('Stopping…','Остановка…')}}break;
     case 'train':wizard(e);break;
     case 'resume':await training('resume',{id});break;
     case 'test':vm.selectSystem(String(id));go('playground');break;
@@ -494,7 +595,23 @@ document.addEventListener('change',ev=>{
     setTheme();go(page);
   }
   if(id==='cuda')vm.cuda=ev.target.checked;
-  if(id==='expertWidth')edit.width=Number(value);
+  if(id==='architectureCapacity'){
+    edit.capacity=value;
+    if(value!=='custom'){
+      edit.architecture.layers=capacityLayers(value,edit.architecture.family);
+      edit.layerText=edit.architecture.layers.join(', ');
+    }
+    refreshArchitectureControls();scheduleEstimate();
+  }
+  if(id==='architectureFamily'){
+    edit.architecture.family=value;
+    if(edit.capacity!=='custom'){
+      edit.architecture.layers=capacityLayers(edit.capacity,value);
+      edit.layerText=edit.architecture.layers.join(', ');
+    }
+    refreshArchitectureControls();scheduleEstimate();
+  }
+  if(id==='architectureActivation'||id.startsWith('cfg-'))scheduleEstimate();
   if(id==='system'){
     if(blocking){ev.target.value=vm.target;return}
     vm.selectSystem(value);playground();
@@ -502,6 +619,7 @@ document.addEventListener('change',ev=>{
   if(id==='compare'){vm.setComparison(value);$('results').innerHTML=screens.resultPanel(vm)}
 });
 document.addEventListener('input',ev=>{
+  if(ev.target.id==='architectureLayers'||ev.target.id.startsWith('cfg-'))scheduleEstimate();
   if(ev.target.id==='query'&&!['chat','reply'].includes(vm.target)){
     updateQuery(ev.target.value);
     syncNamedForm();

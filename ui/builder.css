@@ -113,9 +113,10 @@
 .hb-arrow-tip { fill: var(--muted); }
 .hb-wire-delay .hb-wire-line { stroke: #9c83d6; stroke-dasharray: 6 4; }
 .hb-wire-delay.hb-wire-active .hb-wire-line { stroke: var(--ok); }
-.hb-rounds-control { display: inline-flex; gap: 5px; align-items: center; padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); font-size: 11px; color: var(--muted); pointer-events: auto; }
-.hb-rounds-control[hidden] { display: none; }
-.hb-rounds-control select { width: 48px; min-width: 48px; font-size: 11px; padding: 3px 4px; background: var(--surface); color: var(--text); }
+.hb-rounds-control, .hb-reply-control { display: inline-flex; gap: 5px; align-items: center; padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); font-size: 11px; color: var(--muted); pointer-events: auto; }
+.hb-rounds-control[hidden], .hb-reply-control[hidden] { display: none; }
+.hb-rounds-control select, .hb-reply-control input { width: 48px; min-width: 48px; font-size: 11px; padding: 3px 4px; background: var(--surface); color: var(--text); }
+.hb-reply-control input { width: 54px; min-width: 54px; font-variant-numeric: tabular-nums; }
 .hb-node:hover { border-color: color-mix(in srgb, var(--hb-kind) 75%, var(--border)); }
 .hb-node-selected, .hb-node:focus-visible { z-index: 2; border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent), 0 6px 15px #00000013; }
 .hb-node-active { border-color: color-mix(in srgb, var(--ok) 75%, var(--border)); }
