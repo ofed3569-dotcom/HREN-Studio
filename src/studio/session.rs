@@ -76,13 +76,18 @@ impl Session {
     ) -> Result<Value> {
         let mut stopped = false;
         let mut recent_ok = true;
+        let mut trained = Value::Null;
         match cmd {
             SessionCommand::State => {}
             SessionCommand::New | SessionCommand::Demo => {
                 let p = if cmd == SessionCommand::New {
                     Project::new(string(&v["name"])?)?
                 } else {
-                    let mut demo = Project::demo()?;
+                    let started = std::time::Instant::now();
+                    let trainer = crate::network::Trainer::select(&v["device"], 60)?;
+                    let mut demo = Project::demo_with(&trainer)?;
+                    trained = trainer.summary();
+                    trained["elapsed"] = json!(started.elapsed().as_secs_f64());
                     if v["ru"] == true {
                         demo.name = "Поддержка".into();
                         for (e, name) in
@@ -219,7 +224,7 @@ impl Session {
                 let mut p = self.project.as_ref().context("project")?.clone();
                 p.graph = graph(&v["graph"])?;
                 p.validate()?;
-                training.joint(&mut p)?;
+                trained = training.joint(&mut p, &v["device"])?;
                 p.validate()?;
                 self.project = Some(p);
                 self.csv = None;
@@ -299,7 +304,9 @@ impl Session {
                         &mut p,
                         id,
                         self.checkpoint.as_deref().context("checkpoint")?,
+                        &v["device"],
                     )?;
+                    trained = training.progress();
                 }
                 self.project = Some(p);
                 self.csv = None;
@@ -307,6 +314,9 @@ impl Session {
             SessionCommand::Unknown => bail!("unknown"),
         }
         let mut response = self.summary();
+        if !trained.is_null() {
+            response["training"] = trained;
+        }
         response["stopped"] = json!(stopped);
         response["recent_ok"] = json!(recent_ok);
         Ok(response)

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-HREN-Commercial
 
 use crate::{
-    network::mixture,
+    network::{Trainer, mixture},
     project::{Mixture, Project},
     system,
 };
@@ -42,7 +42,7 @@ impl Training {
     }
 
     /// Work on a private candidate until the gate and every expert are valid.
-    pub(super) fn joint(&self, p: &mut Project) -> Result<()> {
+    pub(super) fn joint(&self, p: &mut Project, device: &Value) -> Result<Value> {
         const EPOCHS: usize = 8;
         let ids = p.graph.parallel_members(&p.experts)?;
         if p.variants.iter().any(|v| v.graph.uses_gate()) {
@@ -73,23 +73,27 @@ impl Training {
         let labels: std::collections::BTreeSet<_> = data.iter().map(|s| &s.label).collect();
         ensure!(labels.len() == models[0].labels.len(), "dataset");
         let start = Instant::now();
+        let trainer = Trainer::select(device, data.len())?;
         let report = |done: usize, loss: Option<f32>| {
             let elapsed = start.elapsed().as_secs_f64();
             let eta = (done > 0).then(|| elapsed * (EPOCHS - done) as f64 / done as f64);
-            *self.progress.lock().unwrap() = json!({"done":done,"total":EPOCHS,"elapsed":elapsed,
+            let mut status = json!({"done":done,"total":EPOCHS,"elapsed":elapsed,
                   "loss":loss,"rss":system::rss(),"eta":eta});
+            trainer.attach(&mut status);
+            *self.progress.lock().unwrap() = status;
         };
         report(0, None);
-        let gate = mixture::train(
+        let gate = mixture::train_with(
             &mut models,
             &data,
             EPOCHS,
             || self.stop.load(Ordering::Acquire),
             |done, loss| report(done, Some(loss)),
+            &trainer,
         )
         .map_err(|error| match error.to_string().as_str() {
             "Mixture training exceeds the CPU work limit" => anyhow::anyhow!("joint_limit"),
-            "cancelled" => error,
+            "cancelled" | "gpu_memory" | "gpu_failed" => error,
             _ => error.context("train"),
         })?;
         ensure!(!self.stop.load(Ordering::Acquire), "cancelled");
@@ -107,10 +111,17 @@ impl Training {
             .find(|n| n.kind == "aggregate")
             .context("mixture_shape")?
             .mode = Some("mixture".into());
-        p.graph.validate_with(&p.experts, p.mixture.as_ref())
+        p.graph.validate_with(&p.experts, p.mixture.as_ref())?;
+        Ok(self.progress())
     }
 
-    pub(super) fn run(&self, p: &mut Project, id: u32, path: &Path) -> Result<bool> {
+    pub(super) fn run(
+        &self,
+        p: &mut Project,
+        id: u32,
+        path: &Path,
+        device: &Value,
+    ) -> Result<bool> {
         let idx = p
             .experts
             .iter()
@@ -119,11 +130,14 @@ impl Training {
         let total = p.experts[idx].remaining;
         ensure!(total > 0 && !p.experts[idx].data.is_empty(), "dataset");
         let start = Instant::now();
+        let trainer = Trainer::select(device, p.experts[idx].data.len())?;
         for done in 0..=total {
             let elapsed = start.elapsed().as_secs_f64();
             let e = &p.experts[idx];
-            *self.progress.lock().unwrap() = json!({"done":done,"total":total,"elapsed":elapsed,
+            let mut status = json!({"done":done,"total":total,"elapsed":elapsed,
                 "loss":e.model.loss,"rss":system::rss(),"eta":if done>0{Some(elapsed*((total-done) as f64)/(done as f64))}else{None}});
+            trainer.attach(&mut status);
+            *self.progress.lock().unwrap() = status;
             let stop = self.stop.load(Ordering::Acquire) && done < total;
             if checkpoint_due(done, total, e.config.checkpoint, stop) {
                 p.save(path).context("checkpoint")?;
@@ -132,7 +146,12 @@ impl Training {
                 return Ok(stop);
             }
             let e = &mut p.experts[idx];
-            e.model.train_epoch(&e.data, &e.config).context("train")?;
+            e.model
+                .train_epoch_with(&e.data, &e.config, &trainer)
+                .map_err(|e| match e.to_string().as_str() {
+                    "gpu_failed" | "gpu_memory" => e,
+                    _ => e.context("train"),
+                })?;
             e.remaining -= 1;
         }
         unreachable!()
@@ -193,7 +212,7 @@ mod tests {
         // Checkpointing is disabled for this test, so no file is created.
         assert!(
             !training
-                .run(&mut project, 1, Path::new("unused.hren"))
+                .run(&mut project, 1, Path::new("unused.hren"), &Value::Null)
                 .unwrap()
         );
         assert_eq!(project.experts[0].remaining, 0);

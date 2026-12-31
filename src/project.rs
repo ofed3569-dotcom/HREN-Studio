@@ -165,6 +165,9 @@ impl Project {
         })
     }
     pub fn demo() -> Result<Self> {
+        Self::demo_with(&crate::network::Trainer::default())
+    }
+    pub(crate) fn demo_with(trainer: &crate::network::Trainer) -> Result<Self> {
         let mut p = Self::new("Help desk")?;
         for (i, (kind, name)) in [
             ("word", "Keywords"),
@@ -185,7 +188,7 @@ impl Project {
                 checkpoint: 0,
             };
             for _ in 0..config.epochs {
-                model.train_epoch(&data, &config)?;
+                model.train_epoch_with(&data, &config, trainer)?;
             }
             p.experts.push(Expert {
                 id: i as u32 + 1,

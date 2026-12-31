@@ -196,6 +196,24 @@ pub fn train(
     stop: impl Fn() -> bool,
     progress: impl Fn(usize, f32),
 ) -> Result<Network> {
+    train_with(
+        experts,
+        samples,
+        epochs,
+        stop,
+        progress,
+        &super::Trainer::default(),
+    )
+}
+
+pub(crate) fn train_with(
+    experts: &mut [Network],
+    samples: &[Sample],
+    epochs: usize,
+    stop: impl Fn() -> bool,
+    progress: impl Fn(usize, f32),
+    trainer: &super::Trainer,
+) -> Result<Network> {
     check_cancel(&stop)?;
     ensure!(
         (1..=MAX_EPOCHS).contains(&epochs),
@@ -262,38 +280,81 @@ pub fn train(
         for group in order.chunks(BATCH) {
             gate_gradient.fill(0.0);
             gradients.iter_mut().for_each(|gradient| gradient.fill(0.0));
-            for &index in group {
+            #[cfg(windows)]
+            if let Some(gpu) = &trainer.gpu {
                 check_cancel(&stop)?;
-                let sample = &prepared[index];
-                let gate_input = &sample.inputs[GATE_SLOT];
-                let gate_forward = gate.forward(&gate_layout, gate_input);
-                forwards.clear();
-                for (i, model) in candidates.iter().enumerate() {
-                    forwards.push(model.forward(&layouts[i], &sample.inputs[shapes[i].slot]));
+                let rows = |slot: usize| {
+                    group
+                        .iter()
+                        .map(|&index| prepared[index].inputs[slot].as_slice())
+                        .collect::<Vec<_>>()
+                };
+                let gp = gpu.forward(&gate, &rows(GATE_SLOT))?;
+                let passes = candidates
+                    .iter()
+                    .zip(&shapes)
+                    .map(|(model, shape)| gpu.forward(model, &rows(shape.slot)))
+                    .collect::<Result<Vec<_>>>()?;
+                let mut gd = Vec::with_capacity(group.len());
+                let mut ed = vec![Vec::with_capacity(group.len()); passes.len()];
+                for (j, &index) in group.iter().enumerate() {
+                    let target = prepared[index].target;
+                    forwards.clear();
+                    forwards.extend(passes.iter().map(|pass| pass.output[j]));
+                    let (sample_loss, responsibilities) =
+                        objective(&gp.output[j], &forwards, target);
+                    ensure!(sample_loss.is_finite(), "gpu_failed");
+                    loss += sample_loss.max(0.0);
+                    gd.push(gate_deltas(
+                        &gp.output[j],
+                        &responsibilities[..passes.len()],
+                    ));
+                    for (i, f) in forwards.iter().enumerate() {
+                        expert_losses[i] -= log_probability(f, target);
+                        ed[i].push(expert_deltas(f, target, responsibilities[i]));
+                    }
                 }
-                let (sample_loss, responsibilities) =
-                    objective(&gate_forward, &forwards, sample.target);
-                ensure!(sample_loss.is_finite(), "Mixture loss is not finite");
-                loss += sample_loss.max(0.0);
-                let deltas = gate_deltas(&gate_forward, &responsibilities[..candidates.len()]);
-                gate.accumulate_logits_gradient(
-                    &gate_layout,
-                    gate_input,
-                    &gate_forward,
-                    &deltas,
-                    &mut gate_gradient,
-                );
-                for (i, model) in candidates.iter().enumerate() {
-                    let forward = &forwards[i];
-                    expert_losses[i] -= log_probability(forward, sample.target);
-                    let deltas = expert_deltas(forward, sample.target, responsibilities[i]);
-                    model.accumulate_logits_gradient(
-                        &layouts[i],
-                        &sample.inputs[shapes[i].slot],
-                        forward,
+                check_cancel(&stop)?;
+                gpu.backward(gp, &gd, &mut gate_gradient)?;
+                for ((pass, deltas), gradient) in passes.into_iter().zip(&ed).zip(&mut gradients) {
+                    gpu.backward(pass, deltas, gradient)?;
+                }
+            }
+
+            if !trainer.is_gpu() {
+                for &index in group {
+                    check_cancel(&stop)?;
+                    let sample = &prepared[index];
+                    let gate_input = &sample.inputs[GATE_SLOT];
+                    let gate_forward = gate.forward(&gate_layout, gate_input);
+                    forwards.clear();
+                    for (i, model) in candidates.iter().enumerate() {
+                        forwards.push(model.forward(&layouts[i], &sample.inputs[shapes[i].slot]));
+                    }
+                    let (sample_loss, responsibilities) =
+                        objective(&gate_forward, &forwards, sample.target);
+                    ensure!(sample_loss.is_finite(), "Mixture loss is not finite");
+                    loss += sample_loss.max(0.0);
+                    let deltas = gate_deltas(&gate_forward, &responsibilities[..candidates.len()]);
+                    gate.accumulate_logits_gradient(
+                        &gate_layout,
+                        gate_input,
+                        &gate_forward,
                         &deltas,
-                        &mut gradients[i],
+                        &mut gate_gradient,
                     );
+                    for (i, model) in candidates.iter().enumerate() {
+                        let forward = &forwards[i];
+                        expert_losses[i] -= log_probability(forward, sample.target);
+                        let deltas = expert_deltas(forward, sample.target, responsibilities[i]);
+                        model.accumulate_logits_gradient(
+                            &layouts[i],
+                            &sample.inputs[shapes[i].slot],
+                            forward,
+                            &deltas,
+                            &mut gradients[i],
+                        );
+                    }
                 }
             }
             check_cancel(&stop)?;

@@ -53,7 +53,9 @@ impl Studio {
                 Ok(json!(true))
             }
             Command::Hardware => {
-                Ok(json!({"hardware":system::hardware(),"worker":self.worker.status()}))
+                let mut hardware = system::hardware();
+                hardware["trainingGpu"] = json!(crate::network::Trainer::adapter());
+                Ok(json!({"hardware":hardware,"worker":self.worker.status()}))
             }
             Command::Release => {
                 self.worker.release()?;

@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::mem::size_of;
 
+mod device;
+pub(crate) use device::Trainer;
+#[cfg(windows)]
+mod gpu;
 pub mod mixture;
 
 const FORMAT_VERSION: u32 = 1;
@@ -248,6 +252,7 @@ fn features(kind: &str, text: &str) -> Vec<(usize, f32)> {
     result
 }
 
+#[derive(Clone, Copy)]
 struct Forward {
     hidden: [f32; HIDDEN],
     scores: [f32; MAX_LABELS],
@@ -391,6 +396,14 @@ impl Network {
     }
 
     pub fn train_epoch(&mut self, samples: &[Sample], cfg: &Config) -> Result<f32> {
+        self.train_epoch_with(samples, cfg, &Trainer::default())
+    }
+    pub(crate) fn train_epoch_with(
+        &mut self,
+        samples: &[Sample],
+        cfg: &Config,
+        trainer: &Trainer,
+    ) -> Result<f32> {
         self.validate_samples(samples)?;
         cfg.validate()?;
         ensure!(
@@ -399,7 +412,7 @@ impl Network {
         );
         // Commit the epoch only after all calculations and model validation succeed.
         let mut candidate = self.clone();
-        let loss = candidate.run_epoch(samples, cfg)?;
+        let loss = candidate.run_epoch(samples, cfg, trainer)?;
         candidate.epochs += 1;
         candidate.loss = Some(loss);
         candidate.validate()?;
@@ -407,7 +420,9 @@ impl Network {
         Ok(loss)
     }
 
-    fn run_epoch(&mut self, samples: &[Sample], cfg: &Config) -> Result<f32> {
+    fn run_epoch(&mut self, samples: &[Sample], cfg: &Config, trainer: &Trainer) -> Result<f32> {
+        #[cfg(not(windows))]
+        let _ = trainer;
         let layout = Layout::new(input_size(&self.kind)?, self.labels.len());
         let mut order: Vec<usize> = (0..samples.len()).collect();
         for i in (1..order.len()).rev() {
@@ -419,6 +434,12 @@ impl Network {
         let mut total_loss = 0.0f64;
         for group in order.chunks(group_size) {
             gradient.fill(0.0);
+            #[cfg(windows)]
+            if let Some(gpu) = &trainer.gpu {
+                total_loss += self.gpu_group(gpu, samples, group, &mut gradient)?;
+                self.apply_gradient(&gradient, group.len(), cfg)?;
+                continue;
+            }
             for &index in group {
                 let sample = &samples[index];
                 let target = self.labels.binary_search(&sample.label).map_err(|_| {
@@ -437,6 +458,38 @@ impl Network {
             self.apply_gradient(&gradient, group.len(), cfg)?;
         }
         Ok((total_loss / samples.len() as f64) as f32)
+    }
+
+    #[cfg(windows)]
+    fn gpu_group(
+        &self,
+        gpu: &gpu::Gpu,
+        samples: &[Sample],
+        group: &[usize],
+        gradient: &mut [f32],
+    ) -> Result<f64> {
+        let mut loss = 0.0;
+        for chunk in group.chunks(gpu::ROWS) {
+            let rows: Vec<_> = chunk
+                .iter()
+                .map(|&i| features(&self.kind, &samples[i].text))
+                .collect();
+            let refs: Vec<_> = rows.iter().map(Vec::as_slice).collect();
+            let pass = gpu.forward(self, &refs)?;
+            let mut deltas = Vec::with_capacity(chunk.len());
+            for (&index, f) in chunk.iter().zip(&pass.output) {
+                let target = self
+                    .labels
+                    .binary_search(&samples[index].label)
+                    .map_err(|_| anyhow::anyhow!("dataset"))?;
+                loss += f64::from(f.max_score - f.scores[target] + f.log_sum);
+                let mut d = f.probabilities;
+                d[target] -= 1.0;
+                deltas.push(d);
+            }
+            gpu.backward(pass, &deltas, gradient)?;
+        }
+        Ok(loss)
     }
 
     fn forward(&self, layout: &Layout, input: &[(usize, f32)]) -> Forward {

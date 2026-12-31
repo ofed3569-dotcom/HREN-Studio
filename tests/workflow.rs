@@ -504,3 +504,94 @@ fn local_help_desk_replies_follow_the_graph_and_reuse_the_generator() -> Result<
     );
     Ok(())
 }
+
+#[test]
+fn invalid_device_does_not_change_the_current_session() -> Result<()> {
+    let files = Temp::new();
+    let studio = Studio::new(&files.0)?;
+    let old = studio.request("demo", &json!({"device":"auto"}), &files)?;
+    assert_eq!(old["training"]["device"], "cpu");
+    assert_eq!(
+        studio
+            .request("demo", &json!({"device":"invalid"}), &files)
+            .unwrap_err()
+            .to_string(),
+        "device"
+    );
+    assert_eq!(
+        studio.request("state", &json!({}), &files)?["project"],
+        old["project"]
+    );
+    if studio.request("hardware", &Value::Null, &files)?["hardware"]["trainingGpu"].is_null() {
+        assert!(
+            studio
+                .request("demo", &json!({"device":"gpu"}), &files)
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a physical Direct3D 11 GPU"]
+fn hardware_gpu_demo_joint_training_and_reopen() -> Result<()> {
+    let mut baseline = Vec::new();
+    for device in ["cpu", "gpu"] {
+        let files = Temp::new();
+        let studio = Studio::new(&files.0)?;
+        let request = |cmd: &str, v: Value| studio.request(cmd, &v, &files);
+        let demo = request("demo", json!({"device":device}))?;
+        let initial = &demo["project"]["graph"];
+        let joint = request("trainMixture", json!({"graph":initial,"device":device}))?;
+        for (i, p) in [&demo, &joint].iter().enumerate() {
+            assert_eq!(p["training"]["device"], device);
+            let graph = &p["project"]["graph"];
+            // Evaluate the final graph below. The initial result describes independent training.
+            println!("stage {i}: {}", p["training"]);
+            if i == 0 {
+                continue;
+            }
+            let test = request("evaluate", json!({"graph":graph,"demo":true}))?;
+            let metrics = &test["systems"][0];
+            println!(
+                "{device} {}/24, F1 {}",
+                metrics["correct"], metrics["macroF1"]
+            );
+            assert!(metrics["correct"].as_u64().unwrap() >= 20);
+            for (j, text) in [
+                "Please send my invoice",
+                "Where is my delivery?",
+                "Как обменять товар?",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let prediction = request("predict", json!({"graph":graph,"text":text}))?;
+                let scores: Vec<f32> =
+                    serde_json::from_value(prediction["result"]["probabilities"].clone())?;
+                if device == "cpu" {
+                    baseline.push(scores)
+                } else {
+                    assert!(
+                        scores
+                            .iter()
+                            .zip(&baseline[j])
+                            .all(|(a, b)| (a - b).abs() < 0.001)
+                    );
+                }
+            }
+            request("save", json!({"graph":graph}))?;
+            let restored = Studio::new(&files.0)?;
+            let reopened = restored.request("open", &json!({}), &files)?;
+            assert_eq!(reopened["project"], p["project"]);
+            let continue_cpu = restored.request(
+                "train",
+                &json!({"graph":graph,"id":1,"device":"cpu","source":"current","config":config(1)}),
+                &files,
+            )?;
+            assert_eq!(continue_cpu["training"]["device"], "cpu");
+        }
+    }
+    Ok(())
+}
