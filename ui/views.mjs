@@ -188,11 +188,11 @@ export function createViews({t, icon, button, mini, opt, field, num, bytes, pct,
       'self-url':t('Web text / captions','Веб-текст / субтитры'),
       'self-images':t('Image patches','Фрагменты изображений'),
       'self-frames':t('Frame pairs','Пары кадров'),'self-video':t('Decoded video frames','Декодированные кадры видео'),'image-classes':t('Image classes','Классы изображений')};
-    return `<div class="group stack"><strong>${t('Training quality','Качество обучения')}</strong>
-      <small>${sources[learning.source]||t('Stored training data','Сохранённые данные')}${Number.isFinite(learning.seed)?' · '+t('Seed','Начальное число')+' '+String(learning.seed):''}</small>
-      ${Number.isFinite(learning.validationSamples)?`<small>${num(learning.validationSamples)} ${t('validation examples','примеров валидации')}</small>`:''}
-      ${latest?`<small>${t('Epoch','Эпоха')} ${num(latest.epoch)} · ${t('Training','Обучение')}</small><div class="metrics">${learningMetrics(latest.train)}</div>
-      ${latest.validation?`<small>${t('Validation','Валидация')}</small><div class="metrics">${learningMetrics(latest.validation)}</div>`:''}`:''}
+    return `<div class="group stack learning-history"><strong>${t('Training quality','Качество обучения')}</strong>
+      <small>${sources[learning.source]||t('Stored training data','Сохранённые данные')}${Number.isFinite(learning.validationSamples)?' · '+num(learning.validationSamples)+' '+t('validation examples','примеров валидации'):''}${Number.isFinite(learning.seed)?' · '+t('Seed','Начальное число')+' '+String(learning.seed):''}</small>
+      ${latest?`<small>${t('Epoch','Эпоха')} ${num(latest.epoch)}</small>
+      ${latest.validation?`<div class="quality-set validation-metrics"><small>${t('Validation','Валидация')}</small><div class="metrics">${learningMetrics(latest.validation)}</div></div>`:''}
+      <div class="quality-set"><small>${t('Training','Обучение')}</small><div class="metrics">${learningMetrics(latest.train)}</div></div>`:''}
       ${learning.exposureComplete===false?`<small>${t('Earlier training history is incomplete. Independent test data cannot be guaranteed.','История прежнего обучения неполна. Независимость тестовых данных не гарантируется.')}</small>`:''}
       ${history.length>1?`<details><summary>${t('Epoch history','История эпох')} · ${num(history.length)}</summary><div class="epoch-history">${history.slice().reverse().map(e=>
         `<div><small>${t('Epoch','Эпоха')} ${num(e.epoch)}</small><div class="metrics">${learningMetrics(e.train)}</div>${e.validation?`<small>${t('Validation','Валидация')}</small><div class="metrics">${learningMetrics(e.validation)}</div>`:''}</div>`).join('')}</div></details>`:''}

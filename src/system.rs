@@ -7,9 +7,9 @@ use serde_json::{Value, json};
 use windows::{
     Win32::{
         Graphics::Dxgi::{
-            CreateDXGIFactory1, DXGI_ADAPTER_FLAG_REMOTE, DXGI_ADAPTER_FLAG_SOFTWARE,
-            DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3,
-            IDXGIFactory1,
+            CreateDXGIFactory1, DXGI_ADAPTER_DESC1, DXGI_ADAPTER_FLAG_REMOTE,
+            DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
+            DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3, IDXGIFactory1,
         },
         System::{
             ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
@@ -43,6 +43,27 @@ pub fn rss() -> Option<usize> {
     Some(m.WorkingSetSize)
 }
 #[cfg(windows)]
+pub(crate) fn hardware_adapter(desc: &DXGI_ADAPTER_DESC1) -> bool {
+    let excluded = DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 | DXGI_ADAPTER_FLAG_REMOTE.0 as u32;
+    if desc.Flags & excluded != 0 || (desc.VendorId, desc.DeviceId) == (0x1414, 0x008c) {
+        return false;
+    }
+    // The fallback primary adapter can use WARP without reporting the
+    // software flag. DXGI documents this as Microsoft Basic Render Driver.
+    let end = desc
+        .Description
+        .iter()
+        .position(|&x| x == 0)
+        .unwrap_or(desc.Description.len());
+    let name = String::from_utf16_lossy(&desc.Description[..end]);
+    ![
+        "Microsoft Basic Render Driver",
+        "Microsoft Basic Display Adapter",
+    ]
+    .iter()
+    .any(|fallback| name.trim().eq_ignore_ascii_case(fallback))
+}
+#[cfg(windows)]
 pub fn hardware() -> Value {
     let mut gpus = vec![];
     // SAFETY: DXGI returns reference-counted interfaces and a fixed-size description.
@@ -53,9 +74,7 @@ pub fn hardware() -> Value {
                     break;
                 };
                 if let Ok(desc) = adapter.GetDesc1()
-                    && desc.Flags
-                        & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 | DXGI_ADAPTER_FLAG_REMOTE.0 as u32)
-                        == 0
+                    && hardware_adapter(&desc)
                 {
                     let end = desc
                         .Description
@@ -77,6 +96,64 @@ pub fn hardware() -> Value {
     let ram = memory();
     json!({"ram":ram.as_ref().map(|m|m.ullTotalPhys),"ramAvailable":ram.as_ref().map(|m|m.ullAvailPhys),
         "threads":std::thread::available_parallelism().ok().map(|x|x.get()),"gpus":gpus})
+}
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    fn adapter(name: &str, vendor: u32, device: u32, flags: u32) -> DXGI_ADAPTER_DESC1 {
+        let mut desc = DXGI_ADAPTER_DESC1 {
+            VendorId: vendor,
+            DeviceId: device,
+            Flags: flags,
+            ..Default::default()
+        };
+        for (target, unit) in desc.Description.iter_mut().zip(name.encode_utf16()) {
+            *target = unit;
+        }
+        desc
+    }
+
+    #[test]
+    fn software_fallbacks_are_excluded_even_without_software_flag() {
+        assert!(!hardware_adapter(&adapter(
+            "Microsoft Basic Render Driver",
+            0,
+            0,
+            0
+        )));
+        assert!(!hardware_adapter(&adapter(
+            "Microsoft Basic Display Adapter",
+            0,
+            0,
+            0
+        )));
+        assert!(!hardware_adapter(&adapter(
+            "Render-only adapter",
+            0x1414,
+            0x008c,
+            0
+        )));
+        assert!(!hardware_adapter(&adapter(
+            "Software",
+            0,
+            0,
+            DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32
+        )));
+        assert!(!hardware_adapter(&adapter(
+            "Remote",
+            0,
+            0,
+            DXGI_ADAPTER_FLAG_REMOTE.0 as u32
+        )));
+        for (name, vendor) in [
+            ("NVIDIA GPU", 0x10de),
+            ("AMD GPU", 0x1002),
+            ("Intel GPU", 0x8086),
+        ] {
+            assert!(hardware_adapter(&adapter(name, vendor, 1, 0)));
+        }
+    }
 }
 #[cfg(target_os = "linux")]
 fn linux_memory(field: &str) -> Option<u64> {

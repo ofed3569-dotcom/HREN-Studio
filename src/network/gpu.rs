@@ -385,9 +385,7 @@ fn adapters() -> Result<Vec<Candidate>> {
             let Ok(d) = a.GetDesc1() else {
                 continue;
             };
-            if d.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 | DXGI_ADAPTER_FLAG_REMOTE.0 as u32)
-                != 0
-            {
+            if !crate::system::hardware_adapter(&d) {
                 continue;
             }
             let end = d

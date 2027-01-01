@@ -233,17 +233,19 @@ progress::-webkit-progress-value{background:var(--accent)}
 .scrollTable th{text-align:left;overflow-wrap:anywhere;min-width:44px}
 .scrollTable caption{text-align:left;color:var(--muted);padding:4px 0}
 
-/* Keep the primary action visible on narrow, scaled displays. */
-dialog[open]:has(.training-device-field){display:flex;flex-direction:column;max-height:94vh;overflow:hidden}
-dialog:has(.training-device-field) .body{min-height:0;overflow-y:auto;scrollbar-gutter:stable;padding:2px 6px 2px 2px;margin-inline:-2px -18px}
-dialog:has(.training-device-field) .foot{flex-shrink:0}
+/* Keep wizard actions and the expert quality header visible while content scrolls. */
+dialog[open]:has(:is(.step,.learning-history)){display:flex;flex-direction:column;max-height:94vh;overflow:hidden}
+dialog:has(:is(.step,.learning-history))>.row,dialog:has(.step) .foot{flex-shrink:0}
+dialog:has(:is(.step,.learning-history)) .body{min-height:0;overflow-y:auto;scrollbar-gutter:stable;padding:2px 6px 2px 2px;margin-inline:-2px -18px}
+.learning-history{gap:8px;margin-top:8px;padding-block:12px}
+.learning-history .quality-set{display:grid;gap:4px}
 @media(max-height:620px){
-  dialog[open]:has(.training-device-field){padding-block:13px;width:min(528px,94vw)}
-  dialog:has(.training-device-field) .body{margin-top:9px;gap:9px;margin-right:-14px}
+  dialog[open]:has(:is(.step,.learning-history)){padding-block:13px;width:min(528px,94vw)}
+  dialog:has(:is(.step,.learning-history)) .body{margin-top:9px;gap:9px;margin-right:-14px}
   dialog:has(.training-device-field) .two{gap:7px 12px}
   dialog:has(.training-device-field) label.field{gap:3px}
   dialog:has(.training-device-field) input,dialog:has(.training-device-field) select{padding-block:6px;min-height:32px}
-  dialog:has(.training-device-field) .foot{margin-top:9px}
+  dialog:has(.step) .foot{margin-top:9px}
   .training-device-field .device-picker{max-width:none;gap:4px}
   .training-device-field .segments{max-width:271px}
   .training-device-field{gap:4px}

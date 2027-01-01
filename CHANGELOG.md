@@ -8,6 +8,7 @@
 - Added confirmed feedback training, retaining other local examples, and bounded optimization of the executed graph against a shared target dataset.
 - Added workload-based training presets, seed and effective learning-rate reporting, data preview and actual quality metrics in English and Russian.
 - Added Windows native HTTPS, image and video ingestion with resource and access limits and extended engine, UI and integration tests.
+- Kept training wizard actions visible at high display scaling and excluded Microsoft software-rendering fallback adapters from the GPU training mode.
 
 ## 0.3.0 · Public Alpha
 

@@ -82,6 +82,7 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
     const deviceButton=mode=>view.querySelector(`[data-action=device-${mode}]`);
     check(deviceButton('auto')?.getAttribute('aria-pressed')==='true','Settings Auto selected');
     check(deviceButton('gpu')?.disabled===!vm.trainingGpuAvailable,'GPU option follows hardware');
+    check(!/Microsoft Basic (Render Driver|Display Adapter)/i.test(vm.hw.trainingGpu||''),'Software fallback excluded from training GPU');
     await act('device-cpu');
     check(vm.trainingDevice==='cpu'&&localStorage.trainingDevice==='cpu'&&deviceButton('cpu')?.getAttribute('aria-pressed')==='true','CPU preference persists');
     await act('device-auto');
@@ -284,6 +285,8 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
     check(dialog.textContent.includes('text,response'),'Reply CSV schema');
     dialog.querySelector('details').open=true;
     check(dialog.querySelector('[data-action=csv-text]')&&dialog.querySelector('[data-action=loadUrl]'),'Self-learning sources');
+    const dataNext=dialog.querySelector('[data-action=next]').getBoundingClientRect();
+    check(dataNext.top>0&&dataNext.bottom<=innerHeight,'Data source primary action visible');
     await frame('reply-data');
     await act('csv-text');
     check(dialog.querySelector('.data-preview')&&dialog.textContent.includes('Sample.txt'),'Self-supervised corpus preview');
@@ -295,6 +298,8 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
     check(corpus.name==='Response'&&corpus.learning?.source==='self-text'&&Number.isFinite(corpus.learning.history.at(-1)?.validation?.loss),'Self-supervised training and validation');
     await act('menu-'+corpus.id);
     check(dialog.textContent.includes('Training quality')&&dialog.textContent.includes('Validation'),'Training quality shown');
+    const validation=dialog.querySelector('.validation-metrics').getBoundingClientRect();
+    check(validation.top>0&&validation.bottom<=dialog.querySelector('.body').getBoundingClientRect().bottom+1,'Validation metric visible without scrolling');
     await frame('self-learning-quality');closeModal();
     await act('device-auto');
     report.ok=true;

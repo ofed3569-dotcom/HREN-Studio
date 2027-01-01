@@ -2,7 +2,7 @@
 
 ## Version 0.4.0
 
-Release-profile measurements on 2 January 2027 used the Windows 11 workstation with Ryzen 5 2600, 32 GB RAM and a GTX 1050 Ti (4 GiB, driver 572.42). The Rust 1.100.1 Windows GNU build passed 111 ordinary Rust tests and 33 interface view-model tests. Eight separately enabled hardware tests also passed. The new learning-source integration tests ran on both CPU and the physical GPU, including the video decoder. The original v0.2.0 saved project was reopened with its serialized model weights and predictions preserved.
+Release-profile measurements on 2 January 2027 used the Windows 11 workstation with Ryzen 5 2600, 32 GB RAM and a GTX 1050 Ti (4 GiB, driver 572.42). The Rust 1.100.1 Windows GNU training checks passed 111 ordinary Rust tests and 33 interface view-model tests. Eight separately enabled hardware tests also passed. The new learning-source integration tests ran on both CPU and the physical GPU, including the video decoder. The original v0.2.0 saved project was reopened with its serialized model weights and predictions preserved. An additional Windows regression test covers software and remote adapter detection, including the Microsoft Basic Render Driver with a missing software flag.
 
 ### Learning quality and data sources
 
