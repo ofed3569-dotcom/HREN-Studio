@@ -3,7 +3,7 @@
 
 #[cfg(test)]
 use super::HIDDEN;
-use super::{BINS, MAX_LABELS};
+use super::{BINS, MAX_LABELS, encoding::MAX_INPUTS};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -184,7 +184,7 @@ impl Layout {
     ) -> Result<Self> {
         architecture.validate()?;
         ensure!(
-            (1..=2 * BINS).contains(&inputs) && (1..=MAX_LABELS).contains(&outputs),
+            (1..=MAX_INPUTS).contains(&inputs) && (1..=MAX_LABELS).contains(&outputs),
             "Invalid input or output dimension"
         );
         let mut layers = Vec::new();

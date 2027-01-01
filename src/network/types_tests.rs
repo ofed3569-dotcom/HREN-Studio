@@ -29,6 +29,291 @@ fn regression_data() -> Vec<Sample> {
 }
 
 #[test]
+fn ordered_features_separate_old_collisions_and_word_order() -> Result<()> {
+    let rows = [
+        Sample {
+            text: "track".into(),
+            label: "delivery".into(),
+        },
+        Sample {
+            text: "receipt".into(),
+            label: "billing".into(),
+        },
+    ];
+    let arch = Architecture::dense_tanh(16);
+    let old = Network::new_architecture("word", &rows, 17, arch.clone())?;
+    assert_eq!(
+        old.input_fingerprint("track")?,
+        old.input_fingerprint("receipt")?
+    );
+    let mut model = Network::new_training_architecture("word", &rows, 17, arch.clone())?;
+    assert_eq!(
+        Network::estimate_training("word", &rows, &arch)?.inputs,
+        2048
+    );
+    assert_eq!(
+        model.params(),
+        Network::estimate_training("word", &rows, &arch)?.params
+    );
+    assert_ne!(
+        model.input_fingerprint("track")?,
+        model.input_fingerprint("receipt")?
+    );
+    assert_eq!(
+        model.input_fingerprint("TRACK")?,
+        new_input_fingerprint("word", "track")?
+    );
+    for kind in ["word", "char", "hybrid"] {
+        assert_ne!(
+            new_input_fingerprint(kind, "refund before delivery")?,
+            new_input_fingerprint(kind, "delivery before refund")?
+        );
+        assert_eq!(
+            new_input_fingerprint(kind, "ВОЗВРАТ  заказа")?,
+            new_input_fingerprint(kind, "возврат заказа")?
+        );
+    }
+    let mut cfg = cfg();
+    cfg.batch = 2;
+    for _ in 0..40 {
+        model.train_epoch(&rows, &cfg)?;
+    }
+    let assessment = model.assess(&rows, &|| false)?;
+    assert_eq!(assessment.accuracy, Some(1.0));
+    assert!(assessment.loss < 0.1, "{assessment:?}");
+    Ok(())
+}
+
+#[test]
+fn ordered_model_held_out_classification_and_exact_resumption() -> Result<()> {
+    let rows = parse_csv(
+        "text,label\ntrack shipment,delivery\ntrack parcel,delivery\ntrack order,delivery\nreceipt charge,billing\nreceipt payment,billing\nreceipt invoice,billing",
+    )?;
+    let held_out = parse_csv("text,label\ntrack package,delivery\nreceipt amount,billing")?;
+    let architecture = Architecture::dense_tanh(16);
+    let mut model = Network::new_training_architecture("word", &rows, 17, architecture)?;
+    let mut cfg = cfg();
+    cfg.batch = 6;
+    let start = model.assess(&held_out, &|| false)?;
+    for _ in 0..40 {
+        model.train_epoch(&rows, &cfg)?;
+    }
+    let score = model.assess(&held_out, &|| false)?;
+    println!(
+        "ordered held-out loss {:.8} -> {:.8}, accuracy {:?} -> {:?}",
+        start.loss, score.loss, start.accuracy, score.accuracy
+    );
+    assert_eq!(score.accuracy, Some(1.0));
+    assert!(score.loss < start.loss, "{start:?} -> {score:?}");
+    let serialized = serde_json::to_string(&model)?;
+    let mut resumed: Network = serde_json::from_str(&serialized)?;
+    resumed.validate()?;
+    assert_eq!(
+        model.predict("track package")?,
+        resumed.predict("track package")?
+    );
+    model.train_epoch(&rows, &cfg)?;
+    resumed.train_epoch(&rows, &cfg)?;
+    assert_eq!(
+        serde_json::to_string(&model)?,
+        serde_json::to_string(&resumed)?
+    );
+    let mut invalid = resumed.clone();
+    invalid.feature_encoding = Encoding::Legacy;
+    assert!(invalid.validate().is_err());
+    Ok(())
+}
+
+#[test]
+fn stable_updates_prevent_wide_relu_regression_saturation() -> Result<()> {
+    let rows = parse_training_csv("in:x,out:y\n1,0.2", "signal")?;
+    let architecture = Architecture {
+        family: Family::Dense,
+        activation: Activation::Relu,
+        layers: vec![4096],
+    };
+    let mut legacy = Network::new_architecture("signal", &rows, 42, architecture.clone())?;
+    let mut stable = Network::new_training_architecture("signal", &rows, 42, architecture)?;
+    assert_eq!(legacy.weights, stable.weights);
+    let initial = stable.assess(&rows, &|| false)?;
+    let mut cfg = cfg();
+    cfg.rate = 0.01;
+    cfg.batch = 1;
+    assert_eq!(legacy.effective_rate(&cfg), 0.01);
+    assert_eq!(stable.effective_rate(&cfg), 0.0003125);
+    legacy.train_epoch(&rows, &cfg)?;
+    assert_eq!(legacy.predict(r#"{"x":1}"#)?[0], -1.0);
+    let legacy_score = legacy.assess(&rows, &|| false)?;
+    for _ in 0..32 {
+        stable.train_epoch(&rows, &cfg)?;
+    }
+    let score = stable.assess(&rows, &|| false)?;
+    println!(
+        "wide ReLU MSE initial {:.8}; legacy after one update {:.8}; stable after 32 updates {:.8}; requested rate {:.6}, effective {:.7}",
+        initial.loss,
+        legacy_score.loss,
+        score.loss,
+        cfg.rate,
+        stable.effective_rate(&cfg)
+    );
+    assert!(score.loss < initial.loss * 0.3, "{initial:?} -> {score:?}");
+    assert!(score.loss < 0.05, "{score:?}");
+    assert!(score.accuracy.is_none());
+    let before = legacy.predict(r#"{"x":1}"#)?;
+    let weights = legacy.weights.clone();
+    legacy.enable_stable_updates();
+    legacy.validate()?;
+    assert_eq!(before, legacy.predict(r#"{"x":1}"#)?);
+    assert_eq!(weights, legacy.weights);
+    Ok(())
+}
+
+#[test]
+fn assessment_matches_fixed_weight_outputs_and_canonical_signals() -> Result<()> {
+    let rows = regression_data();
+    let model =
+        Network::new_training_architecture("signal", &rows, 1, Architecture::dense_tanh(8))?;
+    let score = model.assess(&rows, &|| false)?;
+    let mut absolute = 0.0f64;
+    let mut squared = 0.0f64;
+    for row in &rows {
+        let actual = model.predict(&row.text)?;
+        let expected = data::parse_signals(&row.label)?;
+        for (&actual, &expected) in actual.iter().zip(expected.values()) {
+            let error = f64::from(actual) - f64::from(expected);
+            absolute += error.abs();
+            squared += error * error;
+        }
+    }
+    let values = (rows.len() * model.labels.len()) as f64;
+    assert_eq!(score.rows, rows.len());
+    assert_eq!(score.loss, (squared / values) as f32);
+    assert_eq!(score.mae, Some((absolute / values) as f32));
+    assert_eq!(score.rmse, Some((squared / values).sqrt() as f32));
+    assert_eq!(
+        model.input_fingerprint(r#"{"x":-0.0,"y":0.5}"#)?,
+        new_input_fingerprint("signal", r#"{"y":0.50,"x":0}"#)?
+    );
+    assert!(model.input_fingerprint(r#"{"y":0.5}"#).is_err());
+    assert!(model.assess(&rows, &|| true).is_err());
+    Ok(())
+}
+
+#[test]
+fn ordered_reply_retains_context_and_assesses_expanded_rows() -> Result<()> {
+    let rows = [
+        Sample {
+            text: "greet".into(),
+            label: "hello friend".into(),
+        },
+        Sample {
+            text: "thanks".into(),
+            label: "you are welcome".into(),
+        },
+    ];
+    let encoding = Encoding::OrderedV2;
+    let left = ["first", "a", "b", "c"];
+    let right = ["second", "a", "b", "c"];
+    assert_eq!(
+        Encoding::Legacy.reply("prompt", &left, 4),
+        Encoding::Legacy.reply("prompt", &right, 4)
+    );
+    assert_ne!(
+        encoding.reply("prompt", &left, 4),
+        encoding.reply("prompt", &right, 4)
+    );
+    let model =
+        Network::new_training_architecture("reply", &rows, 11, Architecture::dense_tanh(8))?;
+    let score = model.assess(&rows, &|| false)?;
+    assert_eq!(score.rows, 7);
+    assert!(score.loss.is_finite() && score.accuracy.is_some());
+    assert_eq!(
+        model.input_fingerprint("greet")?,
+        new_input_fingerprint("reply", "greet")?
+    );
+    Ok(())
+}
+
+#[test]
+fn sequence_csv_predicts_the_next_observation() -> Result<()> {
+    let rows = parse_sequence_csv("b,a\r\n0,0.1\r\n0.2,0.3\r\n-1,1\r\n")?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].text, r#"{"a":0.1,"b":0.0}"#);
+    assert_eq!(rows[0].label, rows[1].text);
+    assert_eq!(rows[1].label, r#"{"a":1.0,"b":-1.0}"#);
+    for bad in [
+        "a\n0",
+        "a,a\n0,0\n1,1",
+        "a\n0\nNaN",
+        "a\n0\n1.01",
+        "a\n0,1\n0",
+    ] {
+        assert!(parse_sequence_csv(bad).is_err(), "{bad}");
+    }
+    Ok(())
+}
+
+#[test]
+fn mixture_uses_the_encoding_of_each_expert() -> Result<()> {
+    let rows = parse_csv("text,label\ntrack,delivery\nreceipt,billing")?;
+    let mut experts = [
+        Network::new("word", &rows, 3)?,
+        Network::new_training_architecture("word", &rows, 4, Architecture::dense_tanh(8))?,
+    ];
+    let before = experts[1].weights.clone();
+    let gate = mixture::train(&mut experts, &rows, 2, || false, |_, _| {})?;
+    assert_ne!(before, experts[1].weights);
+    for expert in &experts {
+        expert.validate()?;
+    }
+    let references: Vec<_> = experts.iter().collect();
+    let (outputs, weights) = mixture::predict(&gate, &references, "track")?;
+    assert!((outputs.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+    assert!((weights.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a physical Direct3D 11 GPU"]
+fn hardware_ordered_encoding_and_stable_updates_agree_with_cpu() -> Result<()> {
+    let text = parse_csv(
+        "text,label\ntrack delivery,delivery\nreceipt payment,billing\ntrack order,delivery",
+    )?;
+    let signal = regression_data();
+    for (kind, width, rows) in [("hybrid", 16, text), ("signal", 256, signal)] {
+        let architecture = Architecture::dense_tanh(width);
+        let mut cpu = Network::new_training_architecture(kind, &rows, 31, architecture)?;
+        let mut gpu = cpu.clone();
+        let mut config = cfg();
+        config.batch = 2;
+        config.rate = 0.01;
+        let trainer = Trainer::select_for_model(
+            &json!("gpu"),
+            &cpu,
+            cpu.training_rows(&rows)?,
+            config.batch,
+        )?;
+        let x = cpu.train_epoch(&rows, &config)?;
+        let y = gpu.train_epoch_with(&rows, &config, &trainer)?;
+        let delta = cpu
+            .weights
+            .iter()
+            .zip(&gpu.weights)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max);
+        println!(
+            "{kind} stable Adam: loss difference {:e}, max weight difference {delta:e}",
+            (x - y).abs()
+        );
+        assert!((x - y).abs() < 2e-4);
+        assert!(delta < 1e-3);
+        assert_eq!(cpu.rng_state, gpu.rng_state);
+    }
+    Ok(())
+}
+
+#[test]
 fn csv_signal_schema_and_json_validation() -> Result<()> {
     let rows = parse_training_csv("in:b,in:a,out:z,out:a\r\n0.25,-0.5,0.3,-1\r\n", "signal")?;
     assert_eq!(rows[0].text, r#"{"a":-0.5,"b":0.25}"#);

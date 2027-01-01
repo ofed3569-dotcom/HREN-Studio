@@ -4,10 +4,10 @@
 //! Joint training of a dense mixture with an input-conditioned neural gate.
 
 #[cfg(test)]
-use super::BINS;
+use super::{BINS, features};
 use super::{
-    Config, Forward, HIDDEN, Layout, MAX_LABELS, MAX_TEXT, MAX_TOTAL_EPOCHS, Network, Sample,
-    features, input_size, random, validate_dataset,
+    Config, Encoding, Forward, HIDDEN, Layout, MAX_LABELS, MAX_TEXT, MAX_TOTAL_EPOCHS, Network,
+    Sample, input_size, random, validate_dataset,
 };
 use anyhow::{Context, Result, bail, ensure};
 
@@ -20,6 +20,7 @@ const BATCH: usize = 16;
 const RATE: f32 = 0.01;
 const SEED: u64 = 0x4845_4e47_4154_4501;
 const KINDS: [&str; 3] = ["word", "char", "hybrid"];
+const FEATURE_SLOTS: usize = 2 * KINDS.len();
 const GATE_SLOT: usize = 2;
 
 fn gate_labels(count: usize) -> Vec<String> {
@@ -52,10 +53,16 @@ struct Shape {
 
 impl Shape {
     fn new(model: &Network) -> Result<Self> {
-        let slot = KINDS
+        let kind_slot = KINDS
             .iter()
             .position(|&kind| kind == model.kind.as_str())
             .ok_or_else(|| anyhow::anyhow!("Invalid mixture feature kind"))?;
+        let slot = kind_slot
+            + if model.feature_encoding.is_legacy() {
+                0
+            } else {
+                KINDS.len()
+            };
         Ok(Self {
             slot,
             layout: model.layout()?,
@@ -84,7 +91,7 @@ impl Shape {
 }
 
 struct PreparedSample {
-    inputs: [Vec<(usize, f32)>; 3],
+    inputs: [Vec<(usize, f32)>; FEATURE_SLOTS],
     target: usize,
 }
 
@@ -110,7 +117,7 @@ fn prepare(
         .map(|sample| sample.text.len() + sample.label.len())
         .sum();
     ensure!(bytes <= MAX_BYTES, "Mixture dataset exceeds 4 MiB");
-    let mut used = [false; 3];
+    let mut used = [false; FEATURE_SLOTS];
     used[GATE_SLOT] = true;
     for shape in shapes {
         used[shape.slot] = true;
@@ -134,7 +141,12 @@ fn prepare(
         check_cancel(stop)?;
         let inputs = std::array::from_fn(|slot| {
             if used[slot] {
-                features(KINDS[slot], &sample.text)
+                let encoding = if slot < KINDS.len() {
+                    Encoding::Legacy
+                } else {
+                    Encoding::OrderedV2
+                };
+                encoding.text(KINDS[slot % KINDS.len()], &sample.text)
             } else {
                 Vec::new()
             }

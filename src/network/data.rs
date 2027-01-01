@@ -15,7 +15,8 @@ use std::fmt;
 pub(super) const MAX_SIGNAL_FIELDS: usize = 64;
 pub(super) const MAX_REPLY_WORDS: usize = 64;
 pub(super) const EOS: &str = "<eos>";
-const HISTORY: usize = 3;
+const LEGACY_HISTORY: usize = 3;
+const HISTORY: usize = super::encoding::HISTORY;
 
 pub(super) fn is_text_kind(kind: &str) -> bool {
     matches!(kind, "word" | "char" | "hybrid")
@@ -153,7 +154,7 @@ pub(super) fn reply_input(prompt: &str, history: &[&str], position: usize) -> Ve
     if history.is_empty() {
         add("begin");
     }
-    for (lag, word) in history.iter().rev().take(HISTORY).enumerate() {
+    for (lag, word) in history.iter().rev().take(LEGACY_HISTORY).enumerate() {
         add(&format!("previous{lag}:{word}"));
     }
     let norm = counts
@@ -280,8 +281,7 @@ enum Input<'a> {
     Numeric(Vec<(usize, f32)>),
     Reply {
         prompt: &'a str,
-        history: [&'a str; HISTORY],
-        len: usize,
+        history: Box<[&'a str]>,
         position: usize,
     },
 }
@@ -292,16 +292,15 @@ pub(super) struct Row<'a> {
 }
 
 impl Row<'_> {
-    pub(super) fn features(&self, kind: &str) -> Vec<(usize, f32)> {
+    pub(super) fn features(&self, model: &Network) -> Vec<(usize, f32)> {
         match &self.input {
-            Input::Text(text) => features(kind, text),
+            Input::Text(text) => model.feature_encoding.text(&model.kind, text),
             Input::Numeric(values) => values.clone(),
             Input::Reply {
                 prompt,
                 history,
-                len,
                 position,
-            } => reply_input(prompt, &history[..*len], *position),
+            } => model.feature_encoding.reply(prompt, history, *position),
         }
     }
 }
@@ -340,14 +339,11 @@ pub(super) fn prepare<'a>(model: &Network, samples: &'a [Sample]) -> Result<Vec<
             let words = reply_words(&sample.label)?;
             for position in 0..=words.len() {
                 let start = position.saturating_sub(HISTORY);
-                let mut history = [""; HISTORY];
-                history[..position - start].copy_from_slice(&words[start..position]);
                 let token = words.get(position).copied().unwrap_or(EOS);
                 rows.push(Row {
                     input: Input::Reply {
                         prompt: &sample.text,
-                        history,
-                        len: position - start,
+                        history: Box::from(&words[start..position]),
                         position,
                     },
                     target: Target::Class(label_index(model, token)?),
@@ -424,6 +420,49 @@ fn row_object(names: &[String], values: &[String]) -> Result<String> {
         map.insert(name, parse_number(value)?);
     }
     Ok(serde_json::to_string(&map)?)
+}
+
+/// Convert consecutive normalized observations into next-observation pairs.
+pub fn parse_sequence_csv(text: &str) -> Result<Vec<Sample>> {
+    ensure!(text.len() <= MAX_CSV, "CSV exceeds {MAX_CSV} UTF-8 bytes");
+    let mut chars = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .chars()
+        .peekable();
+    let headers = csv_row(&mut chars, 1)?;
+    let names = named_columns(&headers, "")?;
+    let mut previous: Option<String> = None;
+    let mut samples = Vec::new();
+    let mut bytes = 0;
+    while chars.peek().is_some() {
+        ensure!(
+            samples.len() < MAX_ROWS,
+            "Sequence exceeds {} observations",
+            MAX_ROWS + 1
+        );
+        let row = samples.len() + 2 + usize::from(previous.is_some());
+        let fields = csv_row(&mut chars, row)?;
+        ensure!(
+            fields.len() == headers.len(),
+            "CSV record {row} has an invalid number of fields"
+        );
+        let current = row_object(&names, &fields)?;
+        if let Some(text) = previous.replace(current.clone()) {
+            let sample = Sample {
+                text,
+                label: current,
+            };
+            raw_row(&sample, samples.len() + 1, &mut bytes)?;
+            samples.push(sample);
+        }
+    }
+    ensure!(
+        !samples.is_empty(),
+        "Sequence requires at least two observations"
+    );
+    schema("signal", &samples)?;
+    Ok(samples)
 }
 
 /// Decode kind-specific training data. Numeric examples use canonical JSON

@@ -13,8 +13,10 @@ pub use architecture::{
     parameter_storage_bound,
 };
 mod data;
+mod encoding;
+use encoding::Encoding;
 mod packed;
-pub use data::parse_training_csv;
+pub use data::{parse_sequence_csv, parse_training_csv};
 mod device;
 pub(crate) use device::Trainer;
 #[cfg(windows)]
@@ -25,6 +27,7 @@ mod types_tests;
 
 const LEGACY_FORMAT_VERSION: u32 = 1;
 const FORMAT_VERSION: u32 = 2;
+const TRAINING_FORMAT_VERSION: u32 = 3;
 const BINS: usize = 256;
 const HIDDEN: usize = 32;
 const MAX_CLASS_LABELS: usize = 64;
@@ -116,6 +119,69 @@ pub struct Network {
     input_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     architecture: Option<Architecture>,
+    #[serde(default, skip_serializing_if = "Encoding::is_legacy")]
+    feature_encoding: Encoding,
+    #[serde(default, skip_serializing_if = "is_false")]
+    stable_updates: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Metrics measured with fixed weights across a complete dataset.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Assessment {
+    pub rows: usize,
+    pub loss: f32,
+    pub accuracy: Option<f32>,
+    pub mae: Option<f32>,
+    pub rmse: Option<f32>,
+}
+
+fn training_encoding(kind: &str) -> Encoding {
+    if matches!(kind, "signal" | "signal-classifier") {
+        Encoding::Legacy
+    } else {
+        Encoding::OrderedV2
+    }
+}
+
+/// Fingerprint the actual input encoding of a new training model.
+pub fn new_input_fingerprint(kind: &str, text: &str) -> Result<u64> {
+    ensure!(
+        text.len() <= MAX_TEXT,
+        "Input exceeds {MAX_TEXT} UTF-8 bytes"
+    );
+    if matches!(kind, "signal" | "signal-classifier") {
+        return Ok(encoding::signal_fingerprint(&data::parse_signals(text)?));
+    }
+    let encoding = training_encoding(kind);
+    let inputs = encoding.inputs(kind)?;
+    let features = if kind == "reply" {
+        encoding.reply(text, &[], 0)
+    } else {
+        encoding.text(kind, text)
+    };
+    Ok(encoding::fingerprint(inputs, &features))
+}
+
+/// Effective learning rate for the stable policy. Adam's approximately
+/// sign-sized first step can otherwise move a wide output logit by O(width).
+pub fn stable_rate(architecture: &Architecture, config: &Config) -> f32 {
+    if config.optimizer != "adam" {
+        return config.rate;
+    }
+    let width = architecture
+        .layers
+        .iter()
+        .copied()
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let depth = architecture.layers.len().max(1);
+    let cap = 0.01 * (128.0 / width as f32).min(1.0) / (depth as f32).sqrt();
+    config.rate.min(cap)
 }
 
 fn default_width() -> usize {
@@ -204,7 +270,7 @@ fn validate_sample(sample: &Sample, row: usize, bytes: &mut usize) -> Result<()>
 }
 
 // SplitMix64 is specified here so initialization and epoch order survive serialization.
-fn random(state: &mut u64) -> u64 {
+pub(crate) fn random(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9e3779b97f4a7c15);
     let mut value = *state;
     value = (value ^ (value >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
@@ -333,7 +399,7 @@ impl Network {
         seed: u64,
         architecture: Architecture,
     ) -> Result<Self> {
-        let (schema, layout) = Self::schema_layout(kind, samples, &architecture)?;
+        let (schema, layout) = Self::schema_layout(kind, samples, &architecture, Encoding::Legacy)?;
         Self::initialize_layout(
             kind,
             schema.labels,
@@ -349,8 +415,56 @@ impl Network {
         samples: &[Sample],
         architecture: &Architecture,
     ) -> Result<ModelEstimate> {
-        let (schema, layout) = Self::schema_layout(kind, samples, architecture)?;
+        let (schema, layout) = Self::schema_layout(kind, samples, architecture, Encoding::Legacy)?;
         Ok(layout.estimate(schema.rows))
+    }
+
+    /// Create an expert with the ordered input encoding and width-aware updates.
+    pub fn new_training_architecture(
+        kind: &str,
+        samples: &[Sample],
+        seed: u64,
+        architecture: Architecture,
+    ) -> Result<Self> {
+        let encoding = training_encoding(kind);
+        let (schema, layout) = Self::schema_layout(kind, samples, &architecture, encoding)?;
+        let mut model = Self::initialize_layout(
+            kind,
+            schema.labels,
+            schema.inputs,
+            seed,
+            architecture,
+            &layout,
+        )?;
+        model.feature_encoding = encoding;
+        model.enable_stable_updates();
+        Ok(model)
+    }
+
+    pub fn estimate_training(
+        kind: &str,
+        samples: &[Sample],
+        architecture: &Architecture,
+    ) -> Result<ModelEstimate> {
+        let (schema, layout) =
+            Self::schema_layout(kind, samples, architecture, training_encoding(kind))?;
+        Ok(layout.estimate(schema.rows))
+    }
+
+    /// Opt in to stable updates without altering the input encoding or weights.
+    pub fn enable_stable_updates(&mut self) {
+        self.architecture = Some(self.architecture());
+        self.width = HIDDEN;
+        self.version = TRAINING_FORMAT_VERSION;
+        self.stable_updates = true;
+    }
+
+    pub fn effective_rate(&self, config: &Config) -> f32 {
+        if self.stable_updates {
+            stable_rate(&self.architecture(), config)
+        } else {
+            config.rate
+        }
     }
 
     pub fn estimate_model(&self) -> Result<ModelEstimate> {
@@ -362,6 +476,7 @@ impl Network {
         kind: &str,
         samples: &[Sample],
         architecture: &Architecture,
+        encoding: Encoding,
     ) -> Result<(data::Schema, Layout)> {
         let schema = data::schema(kind, samples)?;
         ensure!(
@@ -371,7 +486,7 @@ impl Network {
         let inputs = if matches!(kind, "signal" | "signal-classifier") {
             schema.inputs.len()
         } else {
-            input_size(kind)?
+            encoding.inputs(kind)?
         };
         let layout = Layout::build(inputs, schema.labels.len(), architecture)?;
         Ok((schema, layout))
@@ -435,6 +550,8 @@ impl Network {
             width,
             input_names,
             architecture: spec,
+            feature_encoding: Encoding::Legacy,
+            stable_updates: false,
         })
     }
 
@@ -466,7 +583,46 @@ impl Network {
             width: self.width,
             input_names: self.input_names.clone(),
             architecture: self.architecture.clone(),
+            feature_encoding: self.feature_encoding,
+            stable_updates: self.stable_updates,
         })
+    }
+
+    /// Perturb one layer along a deterministic random direction. A goal
+    /// search starts a fresh optimizer trajectory if this candidate is kept.
+    pub(crate) fn goal_candidate(&self, seed: u64, step: f32) -> Result<Self> {
+        ensure!(
+            step.is_finite() && (0.00001..=0.5).contains(&step.abs()),
+            "Invalid goal step"
+        );
+        let layout = self.layout()?;
+        let mut state = seed;
+        let layer = &layout.layers[(random(&mut state) % layout.layers.len() as u64) as usize];
+        let mut candidate = self.try_clone_model()?;
+        let weight_scale = (layer.input as f32).sqrt().recip();
+        let weight_count = layer.bias - layer.weights;
+        for (index, weight) in candidate.weights[layer.weights..layer.bias + layer.output]
+            .iter_mut()
+            .enumerate()
+        {
+            let scale = if index < weight_count {
+                weight_scale
+            } else {
+                1.0
+            };
+            let sign = if random(&mut state) & 1 == 0 {
+                1.0
+            } else {
+                -1.0
+            };
+            *weight =
+                (*weight + sign * step * (scale + weight.abs())).clamp(-MAX_WEIGHT, MAX_WEIGHT);
+        }
+        candidate.first_moment.fill(0.0);
+        candidate.second_moment.fill(0.0);
+        candidate.adam_steps = 0;
+        candidate.validate()?;
+        Ok(candidate)
     }
 
     pub fn is_signal(&self) -> bool {
@@ -489,7 +645,7 @@ impl Network {
         if self.is_signal() {
             Ok(self.input_names.len())
         } else {
-            input_size(&self.kind)
+            self.feature_encoding.inputs(&self.kind)
         }
     }
 
@@ -503,7 +659,7 @@ impl Network {
                 matches!(self.width, 32 | 64 | 128 | 256),
                 "Invalid legacy model hidden width"
             ),
-            (FORMAT_VERSION, Some(spec)) => {
+            (FORMAT_VERSION | TRAINING_FORMAT_VERSION, Some(spec)) => {
                 ensure!(
                     self.width == HIDDEN,
                     "Architecture model contains a conflicting legacy width"
@@ -512,6 +668,14 @@ impl Network {
             }
             _ => bail!("Unsupported or inconsistent network format version"),
         }
+        ensure!(
+            if self.version == TRAINING_FORMAT_VERSION {
+                self.stable_updates && (!self.is_signal() || self.feature_encoding.is_legacy())
+            } else {
+                !self.stable_updates && self.feature_encoding.is_legacy()
+            },
+            "Inconsistent network feature encoding or update policy"
+        );
         let input = self.input_count()?;
         if self.is_signal() {
             ensure!(
@@ -719,7 +883,7 @@ impl Network {
             for (offset, &index) in group.iter().enumerate() {
                 check_cancel(stop)?;
                 let row = &rows[index];
-                let input = row.features(&self.kind);
+                let input = row.features(self);
                 let forward = self.forward(&layout, &input)?;
                 let (loss, deltas) = self.loss_deltas(&row.target, &forward);
                 ensure!(loss.is_finite(), "Training produced nonfinite loss");
@@ -756,10 +920,7 @@ impl Network {
         ensure!(limit > 0, "gpu_memory");
         for chunk in group.chunks(limit) {
             check_cancel(stop)?;
-            let inputs: Vec<_> = chunk
-                .iter()
-                .map(|&i| rows[i].features(&self.kind))
-                .collect();
+            let inputs: Vec<_> = chunk.iter().map(|&i| rows[i].features(self)).collect();
             let refs: Vec<_> = inputs.iter().map(Vec::as_slice).collect();
             let pass = gpu.forward(self, &refs)?;
             let mut deltas = Vec::with_capacity(chunk.len());
@@ -894,7 +1055,15 @@ impl Network {
                     let output = forward.probabilities[i];
                     let error = output - target;
                     squared += error * error;
-                    deltas[i] = 2.0 * scale * error * (1.0 - output * output);
+                    let derivative = if self.stable_updates {
+                        // Evaluate sech²(logit) without subtracting nearly equal
+                        // values after the rounded tanh has reached +/-1.
+                        let exp = (-2.0 * forward.scores[i].abs()).exp();
+                        4.0 * exp / ((1.0 + exp) * (1.0 + exp))
+                    } else {
+                        1.0 - output * output
+                    };
+                    deltas[i] = 2.0 * scale * error * derivative;
                 }
                 (squared * scale, deltas)
             }
@@ -989,10 +1158,25 @@ impl Network {
     }
 
     fn apply_gradient(&mut self, gradient: &[f32], count: usize, cfg: &Config) -> Result<()> {
-        let scale = 1.0 / count as f32;
+        let mut scale = 1.0 / count as f32;
+        let rate = self.effective_rate(cfg);
+        if self.stable_updates {
+            let norm = gradient
+                .iter()
+                .map(|&g| {
+                    let mean = f64::from(g) / count as f64;
+                    mean * mean
+                })
+                .sum::<f64>()
+                .sqrt();
+            ensure!(norm.is_finite(), "Training produced nonfinite gradient");
+            if norm > 5.0 {
+                scale *= (5.0 / norm) as f32;
+            }
+        }
         if cfg.optimizer == "sgd" {
             for (weight, &grad) in self.weights.iter_mut().zip(gradient) {
-                *weight -= cfg.rate * (grad * scale);
+                *weight -= rate * (grad * scale);
                 ensure!(
                     weight.abs() <= MAX_WEIGHT,
                     "Training produced an out-of-range parameter"
@@ -1010,13 +1194,90 @@ impl Network {
             self.second_moment[i] = BETA2 * self.second_moment[i] + (1.0 - BETA2) * grad * grad;
             let mean = self.first_moment[i] / correction1;
             let variance = self.second_moment[i] / correction2;
-            self.weights[i] -= cfg.rate * mean / (variance.sqrt() + EPSILON);
+            self.weights[i] -= rate * mean / (variance.sqrt() + EPSILON);
             ensure!(
                 self.weights[i].abs() <= MAX_WEIGHT,
                 "Training produced an out-of-range parameter"
             );
         }
         Ok(())
+    }
+
+    /// Evaluate full rows with a single frozen model. Reply rows are expanded
+    /// into teacher-forced next-token examples, including EOS.
+    pub fn assess(&self, samples: &[Sample], stop: &impl Fn() -> bool) -> Result<Assessment> {
+        check_cancel(stop)?;
+        self.validate()?;
+        let rows = data::prepare(self, samples)?;
+        let layout = self.layout()?;
+        let mut sum_loss = 0.0f64;
+        let mut absolute = 0.0f64;
+        let mut squared = 0.0f64;
+        let mut correct = 0usize;
+        for row in &rows {
+            check_cancel(stop)?;
+            let input = row.features(self);
+            let forward = self.forward(&layout, &input)?;
+            let (loss, _) = self.loss_deltas(&row.target, &forward);
+            ensure!(loss.is_finite(), "Assessment produced nonfinite loss");
+            sum_loss += f64::from(loss);
+            match &row.target {
+                data::Target::Values(expected) => {
+                    for (&actual, &target) in forward.probabilities.iter().zip(expected) {
+                        let error = f64::from(actual) - f64::from(target);
+                        absolute += error.abs();
+                        squared += error * error;
+                    }
+                }
+                data::Target::Class(target) => {
+                    let mut predicted = 0;
+                    for i in 1..self.labels.len() {
+                        if forward.probabilities[i] > forward.probabilities[predicted]
+                            || self.is_reply()
+                                && forward.probabilities[i] == forward.probabilities[predicted]
+                        {
+                            predicted = i;
+                        }
+                    }
+                    correct += usize::from(predicted == *target);
+                }
+            }
+        }
+        check_cancel(stop)?;
+        let count = rows.len() as f64;
+        let values = count * self.labels.len() as f64;
+        let regression = self.is_regression();
+        Ok(Assessment {
+            rows: rows.len(),
+            loss: if regression {
+                (squared / values) as f32
+            } else {
+                (sum_loss / count) as f32
+            },
+            accuracy: (!regression).then_some((correct as f64 / count) as f32),
+            mae: regression.then_some((absolute / values) as f32),
+            rmse: regression.then_some((squared / values).sqrt() as f32),
+        })
+    }
+
+    /// Canonical fingerprint of this model's actual encoded input.
+    pub fn input_fingerprint(&self, text: &str) -> Result<u64> {
+        ensure!(
+            text.len() <= MAX_TEXT,
+            "Input exceeds {MAX_TEXT} UTF-8 bytes"
+        );
+        if self.is_signal() {
+            let signals = data::parse_signals(text)?;
+            data::signal_features(&signals, &self.input_names)?;
+            return Ok(encoding::signal_fingerprint(&signals));
+        }
+        let inputs = self.input_count()?;
+        let features = if self.is_reply() {
+            self.feature_encoding.reply(text, &[], 0)
+        } else {
+            self.feature_encoding.text(&self.kind, text)
+        };
+        Ok(encoding::fingerprint(inputs, &features))
     }
 
     /// Class probabilities, next-token probabilities or normalized real outputs
@@ -1031,9 +1292,9 @@ impl Network {
             return self.predict_signals(&data::parse_signals(text)?);
         }
         let input = if self.is_reply() {
-            data::reply_input(text, &[], 0)
+            self.feature_encoding.reply(text, &[], 0)
         } else {
-            features(&self.kind, text)
+            self.feature_encoding.text(&self.kind, text)
         };
         let forward = self.forward(&self.layout()?, &input)?;
         Ok(forward.probabilities[..self.labels.len()].to_vec())
@@ -1062,7 +1323,7 @@ impl Network {
         let layout = self.layout()?;
         let mut words = Vec::new();
         for position in 0..max_tokens {
-            let input = data::reply_input(text, &words, position);
+            let input = self.feature_encoding.reply(text, &words, position);
             let forward = self.forward(&layout, &input)?;
             let index = forward.probabilities[..self.labels.len()]
                 .iter()
@@ -1090,6 +1351,10 @@ impl Network {
             .saturating_add(self.second_moment.len())
             .saturating_mul(size_of::<f32>())
     }
+}
+
+pub(crate) fn parse_signal_json(text: &str) -> Result<BTreeMap<String, f32>> {
+    data::parse_signals(text)
 }
 
 fn csv_delimiter(
