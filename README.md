@@ -5,7 +5,7 @@
 
 [Русский](README.ru.md) · [HREN walkthrough](docs/media/hren-demo.mp4) · [Website](https://ofed3569-dotcom.github.io/HREN-Studio/) · [Windows installation](docs/installation.md) · [Training guide](docs/training.md) · [Test results](docs/verification.md)
 
-![An executed recurrent network with independently trained specialists and a memory node](docs/media/network-active.png)
+![An executed recurrent network in HREN Studio 0.4.0 with independently trained specialists and a memory node](docs/media/v040-network-active.png)
 
 Train neural experts on separate datasets and choose each model's architecture and capacity for your hardware. Connect their text or named numerical outputs to other experts. Add a memory node to refine a result over several rounds. The included demos run offline on a CPU or a compatible GPU.
 
@@ -29,13 +29,13 @@ Train neural experts on separate datasets and choose each model's architecture a
 | Signal regression | Named numbers | Named numbers |
 | Text generator | Text | Learned short response |
 
-Create a project, choose **Add Expert**, select the type and use a labelled dataset or a self-supervised source. Studio can generate learning targets from text files, open web text, subtitles, numerical sequences, photos and frame sequences, or learn simple image classes from labelled folders. In the training profile, choose a dense or residual MLP, 1–32 hidden layers with 1–32,768 units each, and a tanh, ReLU or Leaky ReLU activation. Residual MLPs require at least two hidden layers of equal width. The model limit is 32 Mi parameters (33,554,432). RAM, file size and GPU resource limits may further constrain the selected architecture.
+Create a project, choose **Add Expert**, select the type and use a labelled dataset or a self-supervised source. Studio can generate learning targets from text files, open web text, subtitles, numerical sequences, photos, frame sequences and supported local video files. It can also learn simple image classes from labelled folders. In the training profile, choose a dense or residual MLP, 1–32 hidden layers with 1–32,768 units each, and a tanh, ReLU or Leaky ReLU activation. Residual MLPs require at least two hidden layers of equal width. The model limit is 32 Mi parameters (33,554,432). RAM, file size and GPU resource limits may further constrain the selected architecture.
 
-The [training profile](docs/media/signal-profile.png) shows an estimate of parameters, model and training memory, file size, project size and GPU budget before learning. Select a capacity preset, enter your own layer widths or apply the suggested architecture if one is available. Choose Auto, CPU or GPU. Train an existing expert further using its current architecture and weights, or create another expert to compare architectures.
+The [training profile](docs/media/v040-training-estimate.png) shows an estimate of parameters, model and training memory, file size, project size and GPU budget before learning. Select a capacity preset, enter your own layer widths or apply the suggested architecture if one is available. Choose Auto, CPU or GPU. Train an existing expert further using its current architecture and weights, or create another expert to compare architectures.
 
 Attach experts to the graph and connect output field names to matching inputs. Each expert can keep learning independently. The expert wizard shows training and held-out validation sizes, effective learning rate and optimizer steps. Inspect measured quality after each epoch and teach an individual expert with a confirmed correction. A graph can also be optimized on a user-supplied target dataset using a bounded CPU objective search.
 
-[Training modes and input formats](docs/training.md#self-supervised-sources-and-feedback) · [Measuring quality](docs/training.md#validation-and-independent-testing)
+[Training modes and input formats](docs/training.md#self-supervised-sources-and-feedback) · [Measuring quality](docs/training.md#validation-and-independent-testing) · [Learning screenshots](docs/screenshots.md#version-040)
 
 - **Interacting networks.** Fan-in, hierarchical composition, named signal merging, text chains and recurrent feedback through explicit memory. Each request starts with zero memory and executes a bounded number of rounds.
 - **Ensembles and mixtures.** The original classifier templates remain available. Compare mean, voting, a keyword route and an optional jointly trained dense neural gate.

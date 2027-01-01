@@ -1,8 +1,24 @@
-# HREN Studio 0.3.0
+# HREN Studio screenshots
+
+## Version 0.4.0
+
+These are real application captures from the Windows GNU preview, at 1366×768 and 150% display scaling. The learning examples are synthetic. The text corpus accuracy is teacher-forced next-token validation on three held-out examples.
+
+![Self-supervised text and caption data sources](media/v040-learning-sources.png)
+
+![Learning profile with selectable architecture and validation](media/v040-learning-profile.png)
+
+![Actual training plan and pre-training resource estimates for a numerical expert](media/v040-training-estimate.png)
+
+![Measured training and validation metrics for the trained corpus expert](media/v040-learning-quality.png)
+
+![Executed recurrent network and active experts](media/v040-network-active.png)
+
+## Version 0.3.0
 
 These are application content frames from the Windows preview build. Native window borders are outside the captured area. The numerical and help desk examples use synthetic data.
 
-## HREN networks
+### HREN networks
 
 ![Numerical network with a selected memory node](media/network-builder.png)
 
@@ -26,17 +42,17 @@ These are application content frames from the Windows preview build. Native wind
 
 ![Creating a learned text expert with CSV pairs](media/reply-data.png)
 
-## Home
+### Home
 
 ![Home with project actions and the recent project list](media/home.png)
 
-## Experts
+### Experts
 
 ![Three independently trained classifiers, their parameter counts and storage](media/experts.png)
 
 ![Custom training settings with the device selector in Russian](media/custom-ru.png)
 
-## Builder
+### Builder
 
 ![The executed parallel graph in the dark theme](media/builder.png)
 
@@ -46,7 +62,7 @@ These are application content frames from the Windows preview build. Native wind
 
 ![A trained gate in the Russian inspector](media/gate-ru.png)
 
-## Playground
+### Playground
 
 ![Graph result and individual expert scores](media/playground.png)
 
@@ -56,17 +72,17 @@ These are application content frames from the Windows preview build. Native wind
 
 ![A locally generated support reply](media/replies.png)
 
-## Recovery
+### Recovery
 
 ![Checkpoints on the Russian home screen](media/checkpoints-ru.png)
 
-## Settings
+### Settings
 
 ![Language, theme and CPU or GPU training selection](media/settings.png)
 
 ![Language, theme and training device in Russian](media/settings-ru.png)
 
-## About HREN Studio
+### About HREN Studio
 
 ![License and notices in English](media/about.png)
 

@@ -11,6 +11,7 @@ This release focuses on learning quality, additional data sources and interactio
 - Confirmed feedback can become a new training example for an individual expert. Historical input fingerprints keep training and model-selection exposure visible when datasets change.
 - An individual expert or a compatible graph can be tested on a separate dataset. A bounded CPU search can optimize the real graph output against a user-supplied target dataset.
 - Independent expert training still supports CPU, GPU and Auto. Existing v1 and v2 network weights and encoding remain readable, while new experts use model version 3.
+- Improved the training wizard at high display scaling and excluded software-rendering fallback adapters from the GPU training mode.
 
 The visual sources learn on local pixel neighbourhoods and spatial colour features. The included generator has a bounded word vocabulary. Dedicated semantic image encoders, speech recognition and general-purpose language-model training are separate model-development tasks.
 
