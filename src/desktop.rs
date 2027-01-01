@@ -33,6 +33,9 @@ impl Files for Dialogs {
             match extension {
                 "hren" => "HREN Studio",
                 "expert" => "HREN Expert",
+                "txt" => "Text corpus",
+                "vtt" => "WebVTT captions",
+                "srt" => "SubRip subtitles",
                 _ => "CSV",
             },
             &[extension],
@@ -52,6 +55,28 @@ impl Files for Dialogs {
         } else {
             dialog.pick_file()
         }
+    }
+    fn choose_folder(&self) -> Option<PathBuf> {
+        if let Some(dir) = &self.0 {
+            return Some(dir.clone());
+        }
+        rfd::FileDialog::new().pick_folder()
+    }
+    fn choose_image(&self) -> Option<PathBuf> {
+        if let Some(dir) = &self.0 {
+            return Some(dir.join("Sample.png"));
+        }
+        rfd::FileDialog::new()
+            .add_filter("Images", &["png", "jpg", "jpeg", "bmp"])
+            .pick_file()
+    }
+    fn choose_video(&self) -> Option<PathBuf> {
+        if let Some(dir) = &self.0 {
+            return Some(dir.join("Sample.mp4"));
+        }
+        rfd::FileDialog::new()
+            .add_filter("Local video", &["mp4", "mov", "avi"])
+            .pick_file()
     }
 }
 fn local(uri: &Uri) -> bool {

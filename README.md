@@ -9,7 +9,7 @@
 
 Train neural experts on separate datasets and choose each model's architecture and capacity for your hardware. Connect their text or named numerical outputs to other experts. Add a memory node to refine a result over several rounds. The included demos run offline on a CPU or a compatible GPU.
 
-**v0.3.0 · Public Alpha** · **[GPLv3](LICENSE) + [Commercial License](COMMERCIAL.md)**
+**v0.4.0 · Public Alpha** · **[GPLv3](LICENSE) + [Commercial License](COMMERCIAL.md)**
 
 ## First experiment
 
@@ -29,11 +29,13 @@ Train neural experts on separate datasets and choose each model's architecture a
 | Signal regression | Named numbers | Named numbers |
 | Text generator | Text | Learned short response |
 
-Create a project, choose **Add Expert**, select the type and use an example dataset or import a UTF-8 CSV. In the training profile, choose a dense or residual MLP, 1–32 hidden layers with 1–32,768 units each, and a tanh, ReLU or Leaky ReLU activation. Residual MLPs require at least two hidden layers of equal width. The model limit is 32 Mi parameters (33,554,432). RAM, file size and GPU resource limits may further constrain the selected architecture.
+Create a project, choose **Add Expert**, select the type and use a labelled dataset or a self-supervised source. Studio can generate learning targets from text files, open web text, subtitles, numerical sequences, photos and frame sequences, or learn simple image classes from labelled folders. In the training profile, choose a dense or residual MLP, 1–32 hidden layers with 1–32,768 units each, and a tanh, ReLU or Leaky ReLU activation. Residual MLPs require at least two hidden layers of equal width. The model limit is 32 Mi parameters (33,554,432). RAM, file size and GPU resource limits may further constrain the selected architecture.
 
 The [training profile](docs/media/signal-profile.png) shows an estimate of parameters, model and training memory, file size, project size and GPU budget before learning. Select a capacity preset, enter your own layer widths or apply the suggested architecture if one is available. Choose Auto, CPU or GPU. Train an existing expert further using its current architecture and weights, or create another expert to compare architectures.
 
-Attach experts to the graph and connect output field names to matching inputs. Each expert can keep learning independently.
+Attach experts to the graph and connect output field names to matching inputs. Each expert can keep learning independently. The expert wizard shows training and held-out validation sizes, effective learning rate and optimizer steps. Inspect measured quality after each epoch and teach an individual expert with a confirmed correction. A graph can also be optimized on a user-supplied target dataset using a bounded CPU objective search.
+
+[Training modes and input formats](docs/training.md#self-supervised-sources-and-feedback) · [Measuring quality](docs/training.md#validation-and-independent-testing)
 
 - **Interacting networks.** Fan-in, hierarchical composition, named signal merging, text chains and recurrent feedback through explicit memory. Each request starts with zero memory and executes a bounded number of rounds.
 - **Ensembles and mixtures.** The original classifier templates remain available. Compare mean, voting, a keyword route and an optional jointly trained dense neural gate.
@@ -43,12 +45,12 @@ Attach experts to the graph and connect output field names to matching inputs. E
 
 ## Quick start
 
-On Windows 11 x64, [download v0.3.0](https://github.com/ofed3569-dotcom/HREN-Studio/releases/tag/v0.3.0) and check the package SHA-256 digest using `SHA256SUMS.txt`.
+On Windows 11 x64, [download v0.4.0](https://github.com/ofed3569-dotcom/HREN-Studio/releases/tag/v0.4.0) and check the package SHA-256 digest using `SHA256SUMS.txt`.
 
-- **Installer** — run `HREN-Studio-0.3.0-win64.msi` and open HREN Studio from Start. Setup creates a local certificate for your Windows profile. [How the installation identity works](docs/installation.md).
-- **Portable** — extract `HREN-Studio-0.3.0-win64.zip`. Run `HREN-Studio.exe` alongside `WebView2Loader.dll`.
+- **Installer** — run `HREN-Studio-0.4.0-win64.msi` and open HREN Studio from Start. Setup creates a local certificate for your Windows profile. [How the installation identity works](docs/installation.md).
+- **Portable** — extract `HREN-Studio-0.4.0-win64.zip`. Run `HREN-Studio.exe` alongside `WebView2Loader.dll`.
 
-The installer and application are unsigned. The matching source archive is `hren-studio-0.3.0-source.zip`.
+The installer and application are unsigned. The matching source archive is `hren-studio-0.4.0-source.zip`.
 
 To build from source, install stable Rust, Clippy, rustfmt and the tools for your Windows target. In PowerShell 7 run the following command at the repository root.
 
@@ -62,7 +64,11 @@ To build from source, install stable Rust, Clippy, rustfmt and the tools for you
 
 Windows 11 x64 and Microsoft Edge WebView2 Runtime. GPU training uses DirectCompute Shader Model 5.0 on a hardware adapter with Direct3D feature level 11.0 or above. NVIDIA, AMD and Intel adapters can be selected by the same hardware path when their drivers support these capabilities. The CPU path works without a dedicated GPU. Python, PyTorch, CUDA and model downloads are unnecessary for the included trainable experts. Hardware execution in v0.3.0 was verified on a GTX 1050 Ti, including an independently trainable expert with more than eight million parameters. See the [version-specific measurements and remaining checks](docs/verification.md).
 
-## Measured locally (v0.3.0)
+## Measured training improvements (v0.4.0)
+
+A regression expert with 4,096 ReLU hidden units previously saturated its output after a single Adam update. The stable update policy reduced MSE from 0.24950 initially to 0.00935 after 32 updates on the same one-row fixture. A self-supervised numerical sequence reduced held-out MSE from 0.89987 after the first epoch to 0.00770 after 60 epochs. The new corpus, image, frame and local-video training flows ran on CPU and on the GTX 1050 Ti. See the [complete fixtures and results](docs/verification.md#version-040).
+
+## Earlier hardware measurements (v0.3.0)
 
 On a GTX 1050 Ti, an **8,404,993-parameter** dense expert completed a real SGD epoch on two synthetic examples. The equivalent Ryzen 5 2600 CPU result agreed with GPU training to a maximum absolute weight difference of 3.73 × 10⁻⁹. The CPU epoch took 153.11 ms and the GPU epoch took 210.19 ms after 193.37 ms of separate device setup.
 
@@ -88,4 +94,4 @@ Choose [GNU GPL version 3](LICENSE) for royalty-free use, including commercial u
 
 [Copyright and contact](AUTHORS.md) · [me@olegfed.ru](mailto:me@olegfed.ru)
 
-Copyright (c) 2026 me@olegfed.ru
+Copyright (c) 2026-2027 me@olegfed.ru

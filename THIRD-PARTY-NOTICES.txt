@@ -1,4 +1,4 @@
-HREN Studio 0.3.0
+HREN Studio 0.4.0
 Third-party notices for the Windows x64 GNU build
 
 These components retain their own license terms and copyright notices.
@@ -42,9 +42,15 @@ dpi-0.1.2    Apache-2.0 AND MIT
   [014] LICENSE-LIBM-MIT
 dunce-1.0.5    CC0-1.0 OR MIT-0 OR Apache-2.0
   [015] LICENSE
+fastrand-2.5.0    Apache-2.0 OR MIT
+  [003] LICENSE-APACHE
+  [002] LICENSE-MIT
 form_urlencoded-1.2.3    MIT OR Apache-2.0
   [003] LICENSE-APACHE
   [016] LICENSE-MIT
+html5ever-0.40.1    MIT OR Apache-2.0
+  [003] LICENSE-APACHE
+  [059] LICENSE-MIT
 http-1.5.0    MIT OR Apache-2.0
   [017] LICENSE-APACHE
   [018] LICENSE-MIT
@@ -82,10 +88,15 @@ lock_api-0.4.14    MIT OR Apache-2.0
 log-0.4.35    MIT OR Apache-2.0
   [003] LICENSE-APACHE
   [004] LICENSE-MIT
+markup5ever-0.40.0    MIT OR Apache-2.0
+  [003] LICENSE-APACHE
+  [059] LICENSE-MIT
 memchr-2.8.4    Unlicense OR MIT
   [024] COPYING
   [025] LICENSE-MIT
   [026] UNLICENSE
+new_debug_unreachable-1.0.6    MIT
+  [060] LICENSE-MIT
 num-conv-0.2.2    MIT OR Apache-2.0
   [027] LICENSE-Apache
   [028] LICENSE-MIT
@@ -98,11 +109,23 @@ parking_lot_core-0.9.12    MIT OR Apache-2.0
 percent-encoding-2.3.2    MIT OR Apache-2.0
   [003] LICENSE-APACHE
   [020] LICENSE-MIT
+phf-0.14.0    MIT
+  [061] LICENSE
+phf_codegen-0.14.0    MIT
+  [061] LICENSE
+phf_generator-0.14.0    MIT
+  [061] LICENSE
+phf_macros-0.14.0    MIT
+  [061] LICENSE
+phf_shared-0.14.0    MIT
+  [061] LICENSE
 potential_utf-0.1.6    Unicode-3.0
   [019] LICENSE
 powerfmt-0.2.1    MIT OR Apache-2.0
   [029] LICENSE-Apache
   [030] LICENSE-MIT
+precomputed-hash-0.1.1    MIT
+  [062] LICENSE
 proc-macro2-1.0.107    MIT OR Apache-2.0
   [001] LICENSE-APACHE
   [002] LICENSE-MIT
@@ -131,12 +154,22 @@ serde_derive-1.0.229    MIT OR Apache-2.0
 serde_json-1.0.157    MIT OR Apache-2.0
   [001] LICENSE-APACHE
   [002] LICENSE-MIT
+siphasher-1.0.4    MIT OR Apache-2.0
+  [063] COPYING
+  [045] LICENSE-APACHE
+  [064] LICENSE-MIT
 smallvec-1.16.6    MIT OR Apache-2.0
   [003] LICENSE-APACHE
   [036] LICENSE-MIT
 stable_deref_trait-1.2.1    MIT OR Apache-2.0
   [003] LICENSE-APACHE
   [037] LICENSE-MIT
+string_cache-0.11.0    MIT OR Apache-2.0
+  [003] LICENSE-APACHE
+  [065] LICENSE-MIT
+string_cache_codegen-0.11.2    MIT OR Apache-2.0
+  [003] LICENSE-APACHE
+  [065] LICENSE-MIT
 syn-2.0.119    MIT OR Apache-2.0
   [001] LICENSE-APACHE
   [002] LICENSE-MIT
@@ -148,6 +181,9 @@ synstructure-0.14.0    MIT
 tao-0.38.0    Apache-2.0
   [013] LICENSE
   [039] LICENSE.spdx
+tendril-0.5.1    MIT OR Apache-2.0
+  [003] LICENSE-APACHE
+  [066] LICENSE-MIT
 thiserror-2.0.21    MIT OR Apache-2.0
   [001] LICENSE-APACHE
   [002] LICENSE-MIT
@@ -187,6 +223,9 @@ utf_types-1.0.0    Apache-2.0 OR MIT
 version_check-0.9.5    MIT OR Apache-2.0
   [003] LICENSE-APACHE
   [048] LICENSE-MIT
+web_atoms-0.3.0    MIT OR Apache-2.0
+  [003] LICENSE-APACHE
+  [059] LICENSE-MIT
 webview2-com-0.39.1    MIT
   [049] webview2-rs/LICENSE @ edc2caf886175ccaebe86078c9cfe1ae2a187328
 webview2-com-macros-0.8.1    MIT
@@ -4311,3 +4350,192 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+[059]
+----------------------------------------------------------------
+Copyright (c) 2014 The html5ever Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+[060]
+----------------------------------------------------------------
+Copyright (c) 2015 Jonathan Reem
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+[061]
+----------------------------------------------------------------
+The MIT License (MIT)
+
+Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+[062]
+----------------------------------------------------------------
+MIT License
+
+Copyright (c) 2017 Emilio Cobos Álvarez
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+[063]
+----------------------------------------------------------------
+Copyright 2012-2016 The Rust Project Developers.
+Copyright 2016-2026 Frank Denis.
+
+Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+option.
+
+[064]
+----------------------------------------------------------------
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+[065]
+----------------------------------------------------------------
+Copyright (c) 2012-2013 Mozilla Foundation
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+[066]
+----------------------------------------------------------------
+Copyright (c) 2015 Keegan McAllister
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.

@@ -4,19 +4,19 @@
 use super::{
     Files,
     capacity::{self, Budget},
+    learning::{self, SelectedData, Split},
     request::{ExpertCommand, number, read_config, safe_pick, string},
 };
 use crate::{
     graph::Graph,
-    network::{Architecture, Config, ModelEstimate, Network, Sample},
+    network::{Architecture, Config, ModelEstimate, Network, Sample, stable_rate},
     project::{
-        Expert, MODEL_FILE_LIMIT, Project, check_memory, example_data, read_json,
+        Expert, LearningState, MODEL_FILE_LIMIT, Project, check_memory, example_data, read_json,
         write_json_limited,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
-use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mutation {
@@ -38,21 +38,27 @@ pub(super) fn export(p: &Project, v: &Value, files: &dyn Files) -> Result<Value>
     Ok(json!(true))
 }
 
-struct Plan<'a> {
+struct Plan {
     previous: Option<u32>,
     kind: String,
-    data: Cow<'a, [Sample]>,
+    data: Vec<Sample>,
+    validation: Vec<Sample>,
     config: Config,
     architecture: Architecture,
     estimate: ModelEstimate,
+    seed: u64,
+    source: String,
+    excluded: usize,
+    unknown_targets: usize,
+    target_tokens: usize,
 }
 
-fn plan<'a>(
-    p: &'a Project,
+fn plan(
+    p: &Project,
     cmd: ExpertCommand,
     v: &Value,
-    csv: Option<&'a [Sample]>,
-) -> Result<Plan<'a>> {
+    selected: Option<&SelectedData>,
+) -> Result<Plan> {
     let previous = if cmd == ExpertCommand::Add {
         None
     } else {
@@ -71,18 +77,97 @@ fn plan<'a>(
     } else {
         read_config(&v["config"])?
     };
-    let data = if cmd == ExpertCommand::Resume {
-        Cow::Borrowed(existing.context("missing_expert")?.data.as_slice())
+    let default_id = if let Some(id) = previous {
+        id
     } else {
-        match string(&v["source"])? {
-            "csv" => Cow::Borrowed(csv.context("csv")?),
-            "example" => Cow::Owned(example_data(&kind).context("dataset")?),
-            "current" if existing.is_some() => {
-                Cow::Borrowed(existing.context("missing_expert")?.data.as_slice())
-            }
-            _ => bail!("dataset"),
-        }
+        p.next_id()?
     };
+    let seed = if v["seed"].is_null() {
+        existing
+            .and_then(|e| e.learning.as_ref().map(|l| l.seed))
+            .unwrap_or(41 + u64::from(default_id))
+    } else {
+        u64::from(number(&v["seed"])?)
+    };
+    let source = if cmd == ExpertCommand::Resume {
+        "current"
+    } else {
+        string(&v["source"])?
+    };
+    let validation_percent = if v["validationPercent"].is_null() {
+        0
+    } else {
+        number(&v["validationPercent"])? as usize
+    };
+    ensure!(validation_percent <= 40, "config");
+    let mut origin = source.to_owned();
+    let mut split = if matches!(source, "current" | "feedback") {
+        let expert = existing.context("missing_expert")?;
+        let old = expert.learning.as_ref();
+        let mut data = expert.data.clone();
+        let mut validation = old
+            .map(|state| state.validation.clone())
+            .unwrap_or_default();
+        origin = old
+            .map(|state| state.source.clone())
+            .unwrap_or_else(|| "legacy".into());
+        if source == "feedback" {
+            let sample: Sample = serde_json::from_value(v["sample"].clone()).context("feedback")?;
+            expert
+                .model
+                .validate_samples(std::slice::from_ref(&sample))
+                .context("incompatible")?;
+            let key = expert.model.input_fingerprint(&sample.text)?;
+            retain_other_inputs(&expert.model, &mut data, key)?;
+            retain_other_inputs(&expert.model, &mut validation, key)?;
+            data.push(sample);
+            if !matches!(
+                origin.as_str(),
+                "self-images" | "self-frames" | "self-video" | "image-classes"
+            ) {
+                origin = "feedback".into();
+            }
+        }
+        Split {
+            training: data,
+            validation,
+            excluded: 0,
+        }
+    } else if source == "example" {
+        let data = example_data(&kind).context("dataset")?;
+        learning::split(
+            &kind,
+            &data,
+            &[],
+            source,
+            validation_percent,
+            seed,
+            existing,
+        )?
+    } else if learning::selected_source(source) {
+        let data = selected
+            .filter(|data| data.compatible(&kind, source))
+            .context("dataset")?;
+        learning::split(
+            &kind,
+            &data.rows,
+            &data.groups,
+            source,
+            validation_percent,
+            seed,
+            existing,
+        )?
+    } else {
+        bail!("dataset")
+    };
+    let (unknown_targets, target_tokens) = if learning::corpus_source(source) {
+        learning::corpus_vocabulary(&mut split, existing.map(|expert| &expert.model))?
+    } else {
+        (0, 0)
+    };
+    let data = split.training;
+    let validation = split.validation;
+    ensure!(!data.is_empty(), "dataset");
     let (architecture, estimate) = if let Some(expert) = existing {
         let architecture = expert.model.architecture();
         if !v["architecture"].is_null() {
@@ -90,34 +175,78 @@ fn plan<'a>(
         }
         let mut estimate = expert.model.estimate_model().context("model")?;
         estimate.rows = expert.model.training_rows(&data).context("incompatible")?;
+        if !validation.is_empty() {
+            expert
+                .model
+                .validate_samples(&validation)
+                .context("incompatible")?;
+        }
         (architecture, estimate)
     } else {
         let architecture = capacity::spec(v)?;
-        // CSV/example parsing has already validated the dataset. At this
-        // stage a failed shape calculation is an invalid/excessive topology.
-        let estimate = Network::estimate(&kind, &data, &architecture).context("architecture")?;
+        let estimate =
+            Network::estimate_training(&kind, &data, &architecture).context("architecture")?;
         (architecture, estimate)
+    };
+    let config = if cmd == ExpertCommand::Resume {
+        config
+    } else {
+        learning::preset(&config, &v["profile"], estimate.rows, estimate.params)?
     };
     Ok(Plan {
         previous,
         kind,
         data,
+        validation,
         config,
         architecture,
         estimate,
+        seed,
+        source: origin,
+        excluded: split.excluded,
+        unknown_targets,
+        target_tokens,
     })
 }
 
-pub(super) fn estimate(p: &Project, v: &Value, csv: Option<&[Sample]>) -> Result<Value> {
+fn retain_other_inputs(model: &Network, rows: &mut Vec<Sample>, key: u64) -> Result<()> {
+    let matches = rows
+        .iter()
+        .map(|row| model.input_fingerprint(&row.text).map(|value| value == key))
+        .collect::<Result<Vec<_>>>()?;
+    let mut matching = matches.into_iter();
+    rows.retain(|_| !matching.next().expect("row counted"));
+    Ok(())
+}
+
+pub(super) fn estimate(p: &Project, v: &Value, csv: Option<&SelectedData>) -> Result<Value> {
     let cmd = if v["id"].is_null() {
         ExpertCommand::Add
     } else {
         ExpertCommand::Train
     };
     let plan = plan(p, cmd, v, csv)?;
-    let budget = Budget::new(p, plan.previous, &plan.data)?;
+    let budget = Budget::with_validation(p, plan.previous, &plan.data, &plan.validation)?;
     let admission = budget.evaluate(&plan.estimate, &plan.config, &v["device"], None)?;
     let mut report = admission.report(&plan.architecture, &plan.estimate);
+    report["trainingConfig"] = json!(plan.config);
+    report["trainingSamples"] = json!(plan.data.len());
+    report["validationSamples"] = json!(plan.validation.len());
+    report["excludedSamples"] = json!(plan.excluded);
+    report["unknownTargets"] = json!(plan.unknown_targets);
+    report["targetTokens"] = json!(plan.target_tokens);
+    report["effectiveRate"] = json!(stable_rate(&plan.architecture, &plan.config));
+    report["optimizerSteps"] = json!(
+        plan.estimate
+            .rows
+            .div_ceil(
+                plan.config
+                    .batch
+                    .saturating_mul(plan.config.accumulation)
+                    .max(1)
+            )
+            .saturating_mul(plan.config.epochs)
+    );
     if plan.previous.is_none() {
         report["suggested"] = json!(capacity::suggested(
             &budget,
@@ -136,7 +265,7 @@ pub(super) fn admit_training(
     p: &Project,
     cmd: ExpertCommand,
     v: &Value,
-    csv: Option<&[Sample]>,
+    csv: Option<&SelectedData>,
 ) -> Result<()> {
     if matches!(
         cmd,
@@ -150,7 +279,7 @@ pub(super) fn admit_training(
         )?;
         let unavailable =
             json!({"available":false,"adapter":null,"freeBytes":null,"budgetBytes":null});
-        Budget::new(p, plan.previous, &plan.data)?
+        Budget::with_validation(p, plan.previous, &plan.data, &plan.validation)?
             .evaluate(
                 &plan.estimate,
                 &plan.config,
@@ -166,7 +295,7 @@ pub(super) fn apply(
     p: &mut Project,
     cmd: ExpertCommand,
     v: &Value,
-    csv: Option<&[Sample]>,
+    csv: Option<&SelectedData>,
     files: &dyn Files,
 ) -> Result<Mutation> {
     match cmd {
@@ -201,6 +330,7 @@ pub(super) fn apply(
                 data: vec![],
                 config,
                 remaining: 0,
+                learning: None,
             });
         }
         ExpertCommand::Duplicate => {
@@ -245,16 +375,16 @@ pub(super) fn apply(
         ExpertCommand::Resume => return Ok(Mutation::Train(number(&v["id"])?)),
         ExpertCommand::Add | ExpertCommand::Train => {
             let plan = plan(p, cmd, v, csv)?;
-            let data = plan.data.into_owned();
+            let data = plan.data;
             let config = plan.config;
             let remaining = config.epochs;
             let id = if cmd == ExpertCommand::Add {
                 let id = p.next_id()?;
                 let name = string(&v["name"])?.trim().to_string();
-                let model = Network::new_architecture(
+                let model = Network::new_training_architecture(
                     &plan.kind,
                     &data,
-                    41 + u64::from(id),
+                    plan.seed,
                     plan.architecture,
                 )
                 .map_err(|error| {
@@ -264,6 +394,13 @@ pub(super) fn apply(
                         error.context("architecture")
                     }
                 })?;
+                let mut learning = LearningState::new(plan.source, plan.seed, true);
+                learning.validation = plan.validation;
+                if !learning.validation.is_empty() {
+                    model
+                        .validate_samples(&learning.validation)
+                        .context("incompatible")?;
+                }
                 p.experts.push(Expert {
                     id,
                     name,
@@ -271,6 +408,7 @@ pub(super) fn apply(
                     data,
                     config,
                     remaining,
+                    learning: Some(learning),
                 });
                 id
             } else {
@@ -280,6 +418,12 @@ pub(super) fn apply(
                     .iter_mut()
                     .find(|e| e.id == id)
                     .context("missing_expert")?;
+                let learning = e.ensure_learning()?;
+                learning.source = plan.source;
+                learning.seed = plan.seed;
+                learning.validation = plan.validation;
+                learning.history.clear();
+                e.model.enable_stable_updates();
                 e.data = data;
                 e.config = config;
                 e.remaining = remaining;
@@ -325,7 +469,7 @@ mod tests {
             "epochs":2, "batch":2, "rate":0.01, "optimizer":"adam",
             "accumulation":1, "checkpoint":0
         });
-        let data = [
+        let data = vec![
             Sample {
                 text: "apple".into(),
                 label: "food".into(),
@@ -335,11 +479,17 @@ mod tests {
                 label: "transport".into(),
             },
         ];
+        let selection = SelectedData {
+            kind: "hybrid".into(),
+            source: "csv".into(),
+            rows: data,
+            groups: vec![],
+        };
         let result = apply(
             &mut p,
             ExpertCommand::Add,
             &json!({"config":config, "source":"csv", "kind":"hybrid", "name":" Expert "}),
-            Some(&data),
+            Some(&selection),
             &Cancel,
         )
         .unwrap();

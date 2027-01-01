@@ -3,7 +3,7 @@
 
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {StudioViewModel, expertDraft, preset, parseNamedQuery, expertArchitecture, validateArchitecture, parseLayerWidths, capacityFor, capacityLayers, ARCHITECTURE_CAPACITIES, trainingPosition} from '../ui/view-model.mjs';
+import {StudioViewModel, expertDraft, feedbackDraft, preset, parseNamedQuery, expertArchitecture, validateArchitecture, parseLayerWidths, capacityFor, capacityLayers, ARCHITECTURE_CAPACITIES, trainingPosition} from '../ui/view-model.mjs';
 import {createDesktopApi} from '../ui/desktop-api.mjs';
 import {createViews} from '../ui/views.mjs';
 import {errorMessage} from '../ui/messages.mjs';
@@ -358,7 +358,7 @@ test('expert kind and architecture are sent to the correct CSV and training comm
   draft.kind='signal';
   draft.architecture={family:'dense',activation:'relu',layers:[512,256]};
   assert.equal(await vm.chooseData(draft),true);
-  assert.deepEqual(calls.at(-1),['csv',{kind:'signal'}]);
+  assert.deepEqual(calls.at(-1),['csv',{kind:'signal',source:'csv'}]);
   await vm.editExpert('add',draft);
   assert.equal(calls.at(-1)[1].kind,'signal');
   assert.deepEqual(calls.at(-1)[1].architecture,draft.architecture);
@@ -536,7 +536,8 @@ test('resource estimates serialize requests, skip stale queued drafts and ignore
   const first=vm.estimateExpert(draft);
   assert.equal(vm.estimateStatus,'pending');
   assert.deepEqual(pending[0].payload,{kind:'signal',source:'csv',csv:{name:'sensor.csv',rows:8},
-    architecture:{family:'dense',activation:'tanh',layers:[32]},config:preset('balanced'),device:'cpu'});
+    architecture:{family:'dense',activation:'tanh',layers:[32]},config:preset('balanced'),device:'cpu',
+    profile:'balanced',validationPercent:20,seed:42});
   draft.architecture={family:'dense',activation:'relu',layers:[128,64]};
   const second=vm.estimateExpert(draft);
   draft.architecture={family:'dense',activation:'relu',layers:[512,256]};
@@ -641,6 +642,7 @@ test('resource estimate renders data and budget limits, errors and explicit sugg
     projectBytes:5000000,projectLimitBytes:10000000,fitsProject:true,
     gpu:{available:true,adapter:'Test GPU',requiredBytes:500000,freeBytes:700000,batchRows:32,fits:true},
     fits:true,work:13200000,estimatedDevice:'gpu',limits:{modelBytes:8000000},
+    trainingConfig:{epochs:7,rate:.003},optimizerSteps:35,trainingSamples:80,validationSamples:20,effectiveRate:.003,
     suggested:{family:'dense',activation:'relu',layers:[256,128,64]}};
   const html=views.resourceEstimate({estimateStatus:'ready',estimate,trainingDevice:'auto'},true,architecture);
   assert.match(html,/132000/);
@@ -649,6 +651,8 @@ test('resource estimate renders data and budget limits, errors and explicit sugg
   assert.match(html,/Test GPU/);
   assert.match(html,/Estimated device GPU/);
   assert.match(html,/13200000/);
+  assert.match(html,/80 \/ 20/);
+  assert.match(html,/0\.003/);
   assert.match(html,/data-action="architecture-suggested"/);
   assert.match(views.resourceEstimate({estimateStatus:'ready',estimate:{...estimate,fits:false,fitsRam:false},trainingDevice:'cpu'},true,architecture),/Does not fit/);
   assert.match(views.resourceEstimate({estimateStatus:'error',estimateError:'Invalid architecture'},true,architecture),/Invalid architecture/);
@@ -660,4 +664,104 @@ test('training position uses only reported within-epoch rows and keeps legacy pr
   assert.deepEqual(trainingPosition({done:2,total:10,epochRows:25,epochTotal:100,elapsed:9,eta:30}),
     {position:2.25,eta:31,hasRows:true,rows:25});
   assert.equal(trainingPosition({done:10,total:10,epochRows:100,epochTotal:100,elapsed:20}).position,10);
+});
+
+test('self-learning sources and URL loading capture real selected data and retain split settings',async()=>{
+  const calls=[];
+  const vm=new StudioViewModel((cmd,args)=>{
+    calls.push([cmd,args]);
+    if(cmd==='csv'||cmd==='loadUrl')return {name:'corpus',rows:12,preview:[{text:'context',label:'continuation'}]};
+    if(cmd==='estimate')return {fits:true,trainingConfig:{...preset('fast'),epochs:7},optimizerSteps:21,trainingSamples:10,validationSamples:2};
+    return flowProject();
+  },undefined,'cpu',graphTools);
+  await vm.load('new',{});
+  const draft=expertDraft();
+  draft.kind='reply';
+  draft.seed=2027;
+  for(const source of ['self-text','self-vtt','self-srt']){
+    assert(await vm.chooseData(draft,source));
+    assert.equal(draft.source,source);
+    assert.deepEqual(calls.at(-1),['csv',{kind:'reply',source}]);
+    assert.equal(draft.csv.preview[0].label,'continuation');
+  }
+  await assert.rejects(vm.loadUrl(draft,'file:///tmp/x.txt'),/url/);
+  await assert.rejects(vm.loadUrl(draft,'https://u:p@example.org/'),/url/);
+  assert(await vm.loadUrl(draft,'https://example.org/captions.vtt'));
+  assert.equal(draft.source,'self-url');
+  assert.deepEqual(calls.at(-1),['loadUrl',{kind:'reply',url:'https://example.org/captions.vtt'}]);
+  const estimate=await vm.estimateExpert(draft);
+  assert.equal(estimate.trainingConfig.epochs,7);
+  assert.equal(calls.at(-1)[1].validationPercent,20);
+  assert.equal(calls.at(-1)[1].seed,2027);
+  await vm.editExpert('add',draft);
+  assert.equal(calls.at(-1)[1].profile,'balanced');
+  assert.equal(calls.at(-1)[1].source,'self-url');
+  assert.equal(calls.at(-1)[1].validationPercent,20);
+  assert.equal(calls.at(-1)[1].seed,2027);
+});
+
+test('single-expert evaluation and teaching send exact confirmed targets',async()=>{
+  const calls=[];
+  const vm=new StudioViewModel((cmd,args)=>{
+    calls.push([cmd,args]);
+    if(cmd==='evaluate')return {task:'signal',systems:[{total:4,mae:0.1}]};
+    return flowProject();
+  },undefined,'cpu',graphTools);
+  await vm.load('new',{});
+  vm.selectSystem('1');
+  await vm.evaluate(true);
+  assert.equal(calls.at(-1)[1].single,1);
+  assert.equal(calls.at(-1)[1].demo,false);
+  const expert={...signalExpert,config:preset('balanced'),learning:{seed:99}};
+  assert.equal(feedbackDraft(expert,'{"load":0.2,"ambient":0.4}','{"heat":2}'),null);
+  assert.equal(feedbackDraft(expert,'input','{"heat":0.4,"extra":0}'),null);
+  assert.equal(feedbackDraft(expert,'input','{"heat":0.1,"heat":0.2}'),null);
+  const draft=feedbackDraft(expert,'{"load":0.2,"ambient":0.4}','{"heat":0.5}');
+  assert.deepEqual(draft.sample,{text:'{"load":0.2,"ambient":0.4}',label:'{"heat":0.5}'});
+  assert.equal(draft.config.epochs,5);
+  await vm.editExpert('train',draft);
+  assert.equal(calls.at(-1)[1].source,'feedback');
+  assert.equal(calls.at(-1)[1].seed,99);
+  assert.equal(calls.at(-1)[1].validationPercent,0);
+  assert.equal(feedbackDraft({...expert,epochs:0},'input','{"heat":0.5}'),null);
+});
+
+test('visual folders, image input and graph goal use real backend commands',async()=>{
+  const calls=[];
+  const vm=new StudioViewModel((cmd,args)=>{
+    calls.push([cmd,args]);
+    if(cmd==='loadImages'||cmd==='loadVideo')return {name:'Pictures',source:args.source??'self-video',rows:64,files:4,preview:[{text:'{"p00_r":0}',label:'{"r":1}'}]};
+    if(cmd==='imageInput')return {text:'{"load":0.2,"ambient":0.4}',name:'image.png'};
+    if(cmd==='trainGoal')return {...flowProject(),training:{device:'cpu',done:3,total:3,initial_loss:.3,loss:.2,accepted:1}};
+    if(cmd==='hardware')return {trainingGpu:'GPU'};
+    return flowProject();
+  },undefined,'gpu',graphTools);
+  await vm.load('new',{});
+  const draft=expertDraft();
+  draft.kind='signal';
+  assert(await vm.loadImages(draft,'self-images',123));
+  assert.equal(draft.seed,123);
+  assert.deepEqual(calls.at(-1),['loadImages',{kind:'signal',source:'self-images',seed:123}]);
+  assert.equal(draft.csv.files,4);
+  assert(await vm.loadImages(draft,'self-frames'));
+  assert.equal(draft.source,'self-frames');
+  assert(await vm.loadVideo(draft,456));
+  assert.equal(draft.source,'self-video');
+  assert.equal(draft.seed,456);
+  assert.deepEqual(calls.at(-1),['loadVideo',{kind:'signal',seed:456}]);
+  draft.kind='signal-classifier';
+  assert(await vm.loadImages(draft,'image-classes'));
+  assert.equal(calls.at(-1)[1].kind,'signal-classifier');
+  vm.selectSystem('1');
+  assert(await vm.chooseImage());
+  assert.deepEqual(calls.at(-1),['imageInput',{id:1}]);
+  assert.deepEqual(JSON.parse(vm.text),{load:.2,ambient:.4});
+  vm.selectSystem('graph');
+  const config={iterations:3,step:.01,seed:42};
+  const trained=await vm.editExpert('trainGoal',{config});
+  assert.equal(calls.at(-1)[0],'trainGoal');
+  assert.equal(calls.at(-1)[1].device,'cpu');
+  assert.deepEqual(calls.at(-1)[1].config,config);
+  assert.equal(trained.training.loss,.2);
+  assert(vm.dirty);
 });

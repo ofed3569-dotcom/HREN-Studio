@@ -16,8 +16,10 @@ use std::{
 };
 
 mod demos;
+mod learning;
 pub use demos::example_data;
 pub(crate) use demos::plan as demo_plan;
+pub use learning::{EpochQuality, Exposure, LearningState, MAX_EXPOSURE_KEYS, MAX_QUALITY_HISTORY};
 
 const MIB: usize = 1024 * 1024;
 // Larger experts use packed parameter arrays. The limits bound parsing and
@@ -37,6 +39,8 @@ pub struct Expert {
     pub data: Vec<Sample>,
     pub config: Config,
     pub remaining: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learning: Option<LearningState>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -214,13 +218,20 @@ impl Expert {
             self.model.validate_samples(&self.data).context("dataset")?;
         }
         ensure!(self.remaining == 0 || !self.data.is_empty(), "corrupt");
+        if let Some(state) = &self.learning {
+            state.check(self)?;
+        }
         Ok(())
     }
     pub fn summary(&self) -> Value {
-        json!({"id":self.id,"name":self.name,"kind":self.model.kind,"params":self.model.params(),
+        let mut summary = json!({"id":self.id,"name":self.name,"kind":self.model.kind,"params":self.model.params(),
             "bytes":self.model.bytes(),"epochs":self.model.epochs,"loss":self.model.loss,"labels":self.model.labels,
             "width":self.model.width(),"architecture":self.model.architecture(),"inputs":self.model.input_names(),
-            "samples":self.data.len(),"config":self.config,"remaining":self.remaining})
+            "samples":self.data.len(),"config":self.config,"remaining":self.remaining});
+        if let Some(state) = &self.learning {
+            summary["learning"] = state.summary();
+        }
+        summary
     }
 }
 
@@ -246,6 +257,7 @@ impl Project {
         for e in &mut p.experts {
             while e.remaining > 0 {
                 e.model.train_epoch_with(&e.data, &e.config, trainer)?;
+                e.record_current_training()?;
                 e.remaining -= 1;
             }
         }
@@ -351,6 +363,11 @@ impl Project {
         for expert in &self.experts {
             models = models.saturating_add(expert_storage_bound(expert.model.params()));
             data = data.saturating_add(dataset_storage_bound(&expert.data)?);
+            if let Some(learning) = &expert.learning {
+                let (metadata, validation_data) = learning.storage_bound()?;
+                models = models.saturating_add(metadata);
+                data = data.saturating_add(validation_data);
+            }
         }
         if let Some(mixture) = &self.mixture {
             models = models.saturating_add(expert_storage_bound(mixture.gate.params()));
@@ -368,6 +385,7 @@ impl Project {
                         .iter()
                         .map(|row| row.text.len() + row.label.len() + std::mem::size_of::<Sample>())
                         .sum::<usize>()
+                    + e.learning.as_ref().map_or(0, LearningState::working_bytes)
             })
             .sum::<usize>();
         models + self.mixture.as_ref().map_or(0, |m| m.gate.bytes()) + MIB

@@ -116,6 +116,14 @@ dialog input,dialog select,dialog textarea{background:var(--bg)}
 .wizard-types button{display:flex;text-align:left;justify-content:flex-start;padding:11px 14px;gap:14px}
 .wizard-types button.selected,.segments button.selected{border-color:var(--accent);background:var(--tint);color:var(--accent)}
 .wizard-types small{display:block;margin-top:2px;white-space:normal;font-weight:400}
+.data-preview,.epoch-history{display:grid;gap:8px;max-height:180px;overflow:auto;min-width:0;margin-top:8px}
+.data-preview>div,.epoch-history>div{display:grid;gap:4px;padding-block:6px;border-bottom:1px solid var(--border);overflow-wrap:anywhere;min-width:0}
+.data-preview strong{font-size:12px;font-weight:600;white-space:pre-wrap}
+.training-plan{padding-bottom:8px;border-bottom:1px solid var(--border)}
+.feedback-text{max-height:100px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.pixel-color{display:block;width:40px;height:40px;flex-shrink:0;border:1px solid var(--border);border-radius:8px}
+#qualityMetrics:empty,#backendFallback:empty{display:none}
+#qualityMetrics{display:grid;gap:5px}
 .segments{display:flex;gap:7px;flex-wrap:wrap}
 .segments button{flex:1;font-size:13px;padding:8px}
 .device-picker{display:grid;gap:6px;min-width:0;flex:0 1 270px;width:100%;max-width:270px}

@@ -247,6 +247,8 @@
       } else if (node.kind === 'memory' || (node.kind === 'output' && model.flow)) {
         fields = `<div class="hb-summary">${propertyRow(tr('Numerical channels','Числовые каналы'), model.fieldsAt(node.id).join(', ') || '—')}${node.kind === 'memory' ? propertyRow(tr('Delay','Задержка'), tr('1 round','1 раунд')) : ''}</div>`;
       }
+      if(node.kind==='output'&&typeof api.trainGoal==='function')
+        fields+=`<button type="button" class="ghost" data-hb-action="train-goal">${t('Train toward a goal','Обучить по цели')}</button>`;
       inspector.innerHTML = `${heading}${propertyHeading(node.kind, nodeName(node), node.kind === 'expert' ? kindNames[node.kind] : '')}<div class="hb-field-area"><p class="hb-node-description">${esc(descriptions[node.kind] || '')}</p>${fields}<div class="hb-inspect-links">${propertyRow(tr('Inputs', 'Входы'), model.graph.edges.filter(e => e.to === node.id).length)}${propertyRow(tr('Outputs', 'Выходы'), model.graph.edges.filter(e => e.from === node.id).length)}</div><button class="ghost hb-delete" type="button" data-hb-action="delete">${icon('trash')}${t('Remove node', 'Удалить узел')}</button></div>`;
     }
     function updateCounts() {
@@ -481,6 +483,7 @@
       switch (name) {
         case 'templates': case 'variants': case 'add-menu': openPopover(name); break;
         case 'train-mixture': void trainMixture(); break;
+        case 'train-goal': if(status==='ready')api.trainGoal?.(); else api.notify?.(validationMessage||tr('Check the graph first.','Сначала проверьте граф.')); break;
         case 'new-expert': closeMenu(); api.add(); break;
         case 'auto': autoConnect(); break;
         case 'arrange': if (model.arrange()) publish(); fit(); break;

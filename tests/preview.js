@@ -41,7 +41,8 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
       go('experts');await show('03-experts');
       await act('train-2');await show('04-data');
       await act('next');await act('profile-balanced');check(dialog.querySelector('[data-action=device-auto]')?.getAttribute('aria-pressed')==='true','Profile Auto selected');await readyEstimate('Walkthrough training');await show('05-profile');
-      await act('start');check(vm.project.experts[1].epochs===24,'Independent training');
+      const expectedEpochs=vm.project.experts[1].epochs+vm.estimate.trainingConfig.epochs;
+      await act('start');check(vm.project.experts[1].epochs===expectedEpochs,'Independent training');
       await show('06-trained');
       go('builder');window.canvasTest.action('auto');await show('07-graph');
       window.canvasTest.chooseNode(5);window.canvasTest.revealProperties();await show('08-mean');
@@ -112,11 +113,16 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
     check(vm.project.experts.length===0,'New project');
     for(const [name,kind] of [['Words','word'],['Letters','char']]){
       await act('add');$('expertName').value=name;await act('kind-'+kind);await act('next');await act('next');
+      check($('validationPercent').value==='20','Default validation split');
       await act('device-'+(kind==='word'?'cpu':'auto'));
       await readyEstimate('New '+kind+' training');
+      const plan=vm.estimate;
+      check(plan.trainingConfig.epochs>0&&plan.optimizerSteps>0&&plan.validationSamples>0,'Effective adaptive profile '+kind);
       await act('start');
       check(vm.state.training?.device==='cpu','CPU training result '+kind);
       check(vm.project.experts.at(-1)?.name===name,'Train '+name);
+      check(vm.project.experts.at(-1).epochs===plan.trainingConfig.epochs,'Planned epochs '+kind);
+      check(vm.project.experts.at(-1).learning?.history?.at(-1)?.validation!=null,'Actual validation metrics '+kind);
     }
     go('builder');window.canvasTest.action('auto');check(vm.project.graph.nodes.length===5,'Connect scratch project');
     const prediction=await vm.predict('Please send a receipt');check(prediction.result.active===16646,'Run scratch graph');
@@ -170,10 +176,12 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
       go('settings');await act('device-gpu');
       check(vm.trainingDevice==='gpu'&&localStorage.trainingDevice==='gpu','GPU preference persists');
       go('experts');await act('train-2');await act('next');await act('profile-fast');
-      await readyEstimate('GPU retraining');await act('start');
+      await readyEstimate('GPU retraining');
+      const targetEpochs=vm.project.experts[1].epochs+vm.estimate.trainingConfig.epochs;
+      await act('start');
       const info=vm.state.training;
       check(info.device==='gpu'&&info.adapter&&info.bufferBytes>0,'Actual GPU training');
-      check(vm.project.experts[1].epochs===25,'GPU expert epochs');
+      check(vm.project.experts[1].epochs===targetEpochs,'GPU expert epochs');
       report.gpu={device:info.device,bufferBytes:info.bufferBytes};
       go('settings');await act('device-auto');
     }

@@ -64,6 +64,8 @@ export function expertDraft(expert) {
     source: expert?.samples ? 'current' : 'example',
     profile: expert ? 'custom' : 'balanced',
     config: expert ? {...expert.config} : preset('balanced'),
+    validationPercent: expert ? 0 : 20,
+    seed: expert?.learning?.seed ?? 42,
     width: expert?.width ?? 32,
     architecture,
     capacity: capacityFor(architecture.layers,architecture.family),
@@ -72,7 +74,21 @@ export function expertDraft(expert) {
   };
 }
 
-const TRAINING_COMMANDS = new Set(['add', 'train', 'resume', 'trainMixture']);
+export function feedbackDraft(expert, text, label) {
+  if (!expert?.epochs || typeof text!=='string' || !text.trim() ||
+      typeof label!=='string' || !label.trim()) return null;
+  if (expert.kind==='signal') {
+    const values=parseNamedQuery(label), fields=expert.labels || [];
+    if (!values || Object.keys(values).length!==fields.length ||
+        !fields.every(name=>Number.isFinite(values[name])&&Math.abs(values[name])<=1)) return null;
+    label=JSON.stringify(values);
+  } else if (expert.kind!=='reply' && !expert.labels?.includes(label)) return null;
+  return {id:expert.id, source:'feedback', sample:{text,label},
+    config:{...preset('fast'),...expert.config,epochs:5},
+    profile:'custom',validationPercent:0,seed:expert.learning?.seed??42};
+}
+
+const TRAINING_COMMANDS = new Set(['add', 'train', 'resume', 'trainMixture', 'trainGoal']);
 const TRAINING_DEVICES = new Set(['auto', 'cpu', 'gpu']);
 
 
@@ -252,7 +268,8 @@ export class StudioViewModel {
     this.estimateStatus = 'pending';
     const payload = {
       kind:draft.kind, source:draft.source,
-      architecture:structuredClone(architecture), config:{...draft.config}, device:this.trainingDevice
+      architecture:structuredClone(architecture), config:{...draft.config}, device:this.trainingDevice,
+      profile:draft.profile ?? 'custom', validationPercent:draft.validationPercent ?? 0, seed:draft.seed ?? 42
     };
     if (draft.id != null) payload.id = draft.id;
     if (draft.csv) payload.csv = structuredClone(draft.csv);
@@ -366,7 +383,7 @@ export class StudioViewModel {
       if (training) this.#training = {stopping:false};
       try {
         const payload = {...args, graph: this.project.graph};
-        if (training) payload.device = this.trainingDevice;
+        if (training) payload.device = command==='trainGoal'?'cpu':this.trainingDevice;
         delete payload.capacity;
         delete payload.layerText;
         if (command === 'add') {
@@ -410,14 +427,63 @@ export class StudioViewModel {
     }
   }
 
-  async chooseData(draft) {
+  async chooseData(draft, source='csv') {
     return this.#exclusive(async () => {
-      const file = await this.#request('csv', {kind: draft.kind});
+      const file = await this.#request('csv', {kind:draft.kind, source});
       if (!file) return false;
-      draft.source = 'csv';
+      draft.source = source;
       draft.csv = file;
       this.invalidateEstimate();
       return true;
+    });
+  }
+
+  async loadUrl(draft, url) {
+    let parsed;
+    try { parsed=new URL(url.trim()); } catch { throw new RangeError('url'); }
+    if(draft.kind!=='reply'||!['http:','https:'].includes(parsed.protocol)||parsed.username||parsed.password)
+      throw new RangeError('url');
+    return this.#exclusive(async()=>{
+      const file=await this.#request('loadUrl',{kind:'reply',url:parsed.href});
+      if(!file)return false;
+      draft.source='self-url';
+      draft.csv=file;
+      this.invalidateEstimate();
+      return true;
+    });
+  }
+
+  async loadImages(draft, source, seed=draft.seed??42) {
+    return this.#exclusive(async()=>{
+      const file=await this.#request('loadImages',{kind:draft.kind,source,seed});
+      if(!file)return false;
+      draft.source=source;
+      draft.csv=file;
+      draft.seed=seed;
+      this.invalidateEstimate();
+      return true;
+    });
+  }
+
+  async loadVideo(draft, seed=draft.seed??42) {
+    return this.#exclusive(async()=>{
+      const file=await this.#request('loadVideo',{kind:draft.kind,seed});
+      if(!file)return false;
+      draft.source='self-video';
+      draft.csv=file;
+      draft.seed=seed;
+      this.invalidateEstimate();
+      return true;
+    });
+  }
+
+  async chooseImage() {
+    return this.#exclusive(async()=>{
+      const target=this.target;
+      const data=await this.#request('imageInput',{id:Number(target)});
+      if(!data||target!==this.target)return null;
+      this.setQuery(data.text);
+      return data;
     });
   }
 
@@ -442,7 +508,9 @@ export class StudioViewModel {
   async evaluate(demo) {
     return this.#exclusive(async () => {
       const revision = this.#revision;
-      const result = await this.#request('evaluate', {graph:this.project.graph, demo});
+      const single=this.target==='graph'?null:Number(this.target);
+      const result = await this.#request('evaluate', single===null?
+        {graph:this.project.graph,demo}:{graph:this.project.graph,single,demo:false});
       if (!result || revision !== this.#revision) return null;
       this.evaluation = result;
       this.output = null;

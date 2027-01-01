@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-HREN-Commercial
 
 import {expertArchitecture, validateArchitecture} from './view-model.mjs';
+import {errorMessage} from './messages.mjs';
 
 // Renderers are pure functions. The window adapter binds actions and owns focus.
 export function createViews({t, icon, button, mini, opt, field, num, bytes, pct, esc, kindName}) {
@@ -34,12 +35,17 @@ export function createViews({t, icon, button, mini, opt, field, num, bytes, pct,
     return compact&&layers.length>3 ? layers[0]+' → … → '+layers.at(-1)+' ('+layers.length+')' : layers.join(' → ');
   }
   function experts({project}){
-    const rows=project.experts.map(e=>`<div class="expert-row">
+    const rows=project.experts.map(e=>{
+      const validation=e.learning?.history?.at(-1)?.validation;
+      const quality=Number.isFinite(validation?.accuracy)?t('Val. accuracy','Точность вал.')+' '+pct(validation.accuracy):
+        Number.isFinite(validation?.mae)?'MAE '+t('val.','вал.')+' '+numeric(validation.mae):
+        Number.isFinite(validation?.loss)?t('Val. loss','Потери вал.')+' '+numeric(validation.loss):'';
+      return `<div class="expert-row">
       <div class="row"><span class="type">${icon(e.kind)}</span><div class="details"><strong class="truncate" title="${esc(e.name)}">${esc(e.name)}</strong><small class="truncate" title="${esc(kindName(e.kind))}">${esc(kindName(e.kind))}</small></div></div>
       <div title="${t('Weights and optimizer buffers','Веса и память оптимизатора')}">${num(e.params)} <small>${t('params','парам.')}</small><br><small class="break" title="${esc(architectureDescription(e))}">${esc(architectureLayers(e,true))} · ${bytes(e.bytes)} RAM</small></div>
-      <div><span class="${e.remaining?'accent':'good'}">${e.remaining?t('Paused','Пауза'):t('Trained','Обучен')}</span><br><small>${t('Epochs','Эпохи')} · ${num(e.epochs)}</small></div>
-      <div class="row actions">${button((e.remaining?'resume-':'train-')+e.id,e.remaining?t('Resume','Продолжить'):t('Train','Обучить'))}${button('test-'+e.id,t('Test','Тест'))}${mini('menu-'+e.id,'more',t('More actions','Другие действия'))}</div>
-    </div>`).join('');
+      <div><span class="${e.remaining?'accent':e.epochs?'good':''}">${e.remaining?t('Paused','Пауза'):e.epochs?t('Trained','Обучен'):t('Untrained','Не обучен')}</span><br><small>${t('Epochs','Эпохи')} · ${num(e.epochs)}${e.remaining?' · '+num(e.remaining)+' '+t('left','ост.') : ''}</small>${quality?`<br><small class="break">${esc(quality)}</small>`:''}</div>
+      <div class="row actions">${button((e.remaining?'resume-':'train-')+e.id,e.remaining?t('Resume','Продолжить'):t('Train','Обучить'))}${button('test-'+e.id,t('Test','Тест'),'','',e.epochs?'':'disabled')}${mini('menu-'+e.id,'more',t('More actions','Другие действия'))}</div>
+    </div>`}).join('');
     return `<section class="page"><div class="row wrap between"><h1>${t('Experts','Эксперты')}</h1><div class="row">${button('import',t('Import Model','Импорт модели'),'down','ghost','title=".expert"')}${button('add',t('Add Expert','Добавить эксперта'),'plus','primary')}</div></div>
       ${rows?`<div class="expert-list">${rows}</div><div class="next">${button('go-builder',t('Open Builder','К конструктору'),'builder')}<small>${t('Connect trained experts or start from a template.','Соедините экспертов или выберите шаблон.')}</small></div>`:`<div class="center">${icon('experts')}<h2>${t('Train your first expert','Обучите первого эксперта')}</h2><p>${t('Use example data or a CSV of labeled text, numerical signals, or response pairs.','Выберите готовый пример или CSV с текстами и метками, числовыми сигналами либо парами ответов.')}</p></div>`}
     </section>`;
@@ -54,6 +60,12 @@ export function createViews({t, icon, button, mini, opt, field, num, bytes, pct,
     const suggested=validateArchitecture(e.suggested)&&JSON.stringify(e.suggested)!==JSON.stringify(architecture);
     return `<div class="row between resource-heading"><strong>${t('Resource estimate','Оценка ресурсов')}</strong><span class="${e.fits?'good':'error'}">${e.fits?t('Fits','Достаточно'):t('Does not fit','Недостаточно')}</span></div>
       <small class="resource-spec break">${esc(architectureDescription({architecture:e.architecture||architecture},true))}${['cpu','gpu'].includes(e.estimatedDevice)?` · ${t('Estimated device','Расчётное устройство')} ${trainingDeviceName(e.estimatedDevice)}`:''}</small>
+      ${e.trainingConfig?`<div class="resource-metrics training-plan">
+        <div><small>${t('Epochs','Эпохи')}</small><b>${num(e.trainingConfig.epochs)}</b></div>
+        <div><small>${t('Optimizer updates','Шаги оптимизатора')}</small><b>${num(e.optimizerSteps)}</b></div>
+        <div><small>${t('Training / validation samples','Обучение / валидация')}</small><b>${num(e.trainingSamples)} / ${num(e.validationSamples)}</b></div>
+        <div><small>${t('Learning rate','Скорость обучения')}</small><b>${numeric(e.effectiveRate??e.trainingConfig.rate)}</b></div>
+      </div>`:''}
       <div class="resource-metrics">
         <div><small>${t('Parameters','Параметры')}</small><b>${num(e.params)}</b></div>
         <div><small>${t('Training rows','Строки выборки')}</small><b>${num(e.rows)}</b></div>
@@ -94,11 +106,12 @@ export function createViews({t, icon, button, mini, opt, field, num, bytes, pct,
     if (Number.isFinite(summary.vram) && summary.vram >= 0) memory.push({label:'VRAM', value:bytes(summary.vram)});
     if (Number.isFinite(summary.bufferBytes) && summary.bufferBytes > 0)
       memory.push({label:t('Compute buffers','Вычислительные буферы'), value:bytes(summary.bufferBytes)});
-    return {backend, memory};
+    const fallback=summary.fallback ? t('Auto switched to CPU','Авто: переход на CPU')+' · '+errorMessage(summary.fallback,t) : '';
+    return {backend, memory, fallback};
   }
   function trainingSummary(summary) {
     const info = trainingInfo(summary);
-    return info ? [info.backend, ...info.memory.map(({label,value})=>label+' '+value)].join(' · ') : '';
+    return info ? [info.backend, ...info.memory.map(({label,value})=>label+' '+value),info.fallback].filter(Boolean).join(' · ') : '';
   }
   function settings(vm, lang, theme){
     const {hw,worker,cuda}=vm;
@@ -111,7 +124,7 @@ export function createViews({t, icon, button, mini, opt, field, num, bytes, pct,
       <p>RAM · ${bytes(hw.ram)}<br>${(hw.gpus||[]).map(g=>esc(g.name)+' · '+bytes(g.bytes)).join('<br>')||t('No graphics adapter reported','Сведения о графическом адаптере отсутствуют')}</p>
       ${worker.ready?`<div class="row wrap"><span>${t('Local text worker','Локальная генерация')}</span>${worker.cuda?`<label class="row"><input type="checkbox" id="cuda" ${cuda?'checked':''}>CUDA</label>`:'CPU'}${button('release',t('Unload models','Выгрузить модели'),'','',worker.loaded?'':'disabled')}</div>`:''}
       <div class="row">${button('logs',t('View session log','Открыть журнал сеанса'),'clock')}</div></div></details>
-      <div class="row wrap about-row">${button('about',t('About HREN Studio','О HREN Studio'),'','ghost')}<small>0.3.0 · Public Alpha</small></div></section>`;
+      <div class="row wrap about-row">${button('about',t('About HREN Studio','О HREN Studio'),'','ghost')}<small>0.4.0 · Public Alpha</small></div></section>`;
   }
   function scores(labels,values){
     const top=Math.max(...values);
@@ -125,36 +138,66 @@ export function createViews({t, icon, button, mini, opt, field, num, bytes, pct,
   function summaryRow(title,pred){
     return `<div class="row between"><span class="break">${esc(title)}</span><b class="break">${esc(best(pred))} · ${pct(Math.max(...pred.probabilities))}</b></div>`;
   }
-  function flowEvaluation({task,systems,labels,unknown,skipped,skippedNames}){
+  function flowEvaluation({task,systems,labels,unknown,skipped,skippedNames},title){
     const signal=task==='signal';
     const metric=value=>Number.isFinite(value)?value.toFixed(5):'—';
     return `<h2>${t('Test set','Проверочная выборка')}</h2><p>${signal?t('Numerical predictions','Числовые прогнозы'):t('Exact text response match','Точное совпадение текстовых ответов')}</p>
-      ${(systems||[]).map(system=>`<div class="group stack"><strong class="break">${esc(system.name||t('Current graph','Текущий граф'))}</strong>
+      ${(systems||[]).map(system=>`<div class="group stack"><strong class="break">${esc(system.name||title)}</strong>
         <div class="metrics">${signal?`<span>MAE <b>${metric(system.mae)}</b></span><span>RMSE <b>${metric(system.rmse)}</b></span>`:
           `<span>${t('Exact match','Точное совпадение')} <b>${pct(system.accuracy)}</b></span><span>${num(system.correct)} / ${num(system.total)}</span>`}
           <span>${num(system.total)} ${t('examples','примеров')}</span><span>${Number(system.elapsed_ms).toFixed(1)} ${t('ms','мс')}</span></div>
         ${signal&&system.fields?.length?`<div class="scrollTable"><table><thead><tr><th>${t('Output field','Выходное поле')}</th><th>MAE</th><th>RMSE</th></tr></thead><tbody>${system.fields.map((field,i)=>`<tr><th scope="row">${esc(labels?.[i]||field.name||String(i+1))}</th><td>${metric(field.mae)}</td><td>${metric(field.rmse)}</td></tr>`).join('')}</tbody></table></div>`:''}</div>`).join('')}
-      ${unknown?`<p>${t('Original training rows are unavailable for some experts.','Для части экспертов исходная выборка недоступна.')}</p>`:''}
+      ${unknown?`<p>${t('Training history is incomplete for some experts. Test independence cannot be guaranteed.','История обучения части экспертов неполна. Независимость тестовых данных не гарантируется.')}</p>`:''}
       ${skipped?`<small class="break">${t('Incompatible variants skipped','Несовместимые варианты пропущены')} · ${num(skipped)}${skippedNames?.length?' · '+esc(skippedNames.join(', ')):''}</small>`:''}`;
   }
-  function evaluationPanel(data){
-    if(['signal','reply'].includes(data.task))return flowEvaluation(data);
+  function evaluationPanel(data,title=t('Current graph','Текущий граф')){
+    if(['signal','reply'].includes(data.task))return flowEvaluation(data,title);
     const {systems,labels,unknown,skipped,skippedNames}=data;
     const cells=values=>values.map(v=>`<td>${esc(v)}</td>`).join('');
     const row=(name,values)=>`<tr><th scope="row">${esc(name)}</th>${cells(values)}</tr>`;
     const table=(title,headers,rows)=>`<div class="scrollTable"><table><caption>${title}</caption><thead><tr>${headers.map(h=>`<th scope="col">${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`;
     return `<h2>${t('Test set','Проверочная выборка')}</h2><p>${num(systems[0].total)} ${t('labeled examples','примеров с метками')}</p>
-      ${systems.map((s,i)=>`<div class="group stack"><strong class="break">${esc(s.name||t('Current graph','Текущий граф'))}</strong>
+      ${systems.map((s,i)=>`<div class="group stack"><strong class="break">${esc(s.name||title)}</strong>
       <div class="metrics"><span>${t('Accuracy','Доля верных')} <b>${pct(s.accuracy)}</b></span><span>Macro F1 <b>${s.macroF1.toFixed(3)}</b></span><span>${s.correct} / ${s.total} · ${s.elapsed_ms.toFixed(1)} ${t('ms','мс')}</span></div>
       ${s.ties?`<small>${t('Ties resolved by label order','Равные оценки, выбор по порядку меток')} · ${s.ties}</small>`:''}
       <details><summary>${t('Per-class scores and errors','Метрики по классам и ошибки')}</summary>
       ${table(t('Scores by class','Метрики по классам'),[t('Class','Класс'),t('Precision','Точность'),t('Recall','Полнота'),'F1','N'],s.classes.map((c,j)=>row(labels[j],[c.precision.toFixed(3),c.recall.toFixed(3),c.f1.toFixed(3),c.n])).join(''))}
       ${table(t('Confusion matrix · actual rows, predicted columns','Матрица ошибок · строки факта, столбцы прогноза'),['↓ / →',...labels],s.matrix.map((line,j)=>row(labels[j],line)).join(''))}</details></div>`).join('')}
-      ${unknown?`<p>${t('Original training rows are unavailable for some experts.','Для части экспертов исходная выборка недоступна.')}</p>`:''}
+      ${unknown?`<p>${t('Training history is incomplete for some experts. Test independence cannot be guaranteed.','История обучения части экспертов неполна. Независимость тестовых данных не гарантируется.')}</p>`:''}
       ${skipped?`<small class="break">${t('Incompatible variants skipped','Несовместимые варианты пропущены')} · ${num(skipped)}${skippedNames?.length?' · '+esc(skippedNames.join(', ')):''}</small>`:''}
-      <p>${t('Overlap was checked against training rows currently stored in this project.','Совпадения проверены по обучающим строкам, сохранённым в проекте.')}</p>`;
+      <p>${t('Overlap was checked against the available training history.','Совпадения проверены по доступной истории обучения.')}</p>`;
   }
   const numeric=value=>Number.isFinite(value)?Number(value.toPrecision(6)).toString():'—';
+  function learningMetrics(m) {
+    if(!m)return '';
+    const fields=[
+      [t('Loss','Потери'),m.loss,numeric],
+      [t('Accuracy','Доля верных'),m.accuracy,pct],
+      ['MAE',m.mae,numeric],['RMSE',m.rmse,numeric]
+    ];
+    return fields.filter(([,value])=>Number.isFinite(value)).map(([label,value,format])=>
+      `<span>${label} <b>${format(value)}</b></span>`).join('');
+  }
+  function learningHistory(expert) {
+    const learning=expert?.learning, history=learning?.history||[], latest=history.at(-1);
+    if(!learning)return '';
+    const sources={csv:t('CSV dataset','Выборка CSV'),example:t('Example data','Данные примера'),
+      current:t('Existing data','Текущие данные'),feedback:t('User feedback','Обратная связь'),
+      'self-text':t('Text corpus','Текстовый корпус'),'self-signal':t('Signal sequence','Последовательность сигналов'),
+      'self-vtt':t('VTT captions','Субтитры VTT'),'self-srt':t('SRT captions','Субтитры SRT'),
+      'self-url':t('Web text / captions','Веб-текст / субтитры'),
+      'self-images':t('Image patches','Фрагменты изображений'),
+      'self-frames':t('Frame pairs','Пары кадров'),'self-video':t('Decoded video frames','Декодированные кадры видео'),'image-classes':t('Image classes','Классы изображений')};
+    return `<div class="group stack"><strong>${t('Training quality','Качество обучения')}</strong>
+      <small>${sources[learning.source]||t('Stored training data','Сохранённые данные')}${Number.isFinite(learning.seed)?' · '+t('Seed','Начальное число')+' '+String(learning.seed):''}</small>
+      ${Number.isFinite(learning.validationSamples)?`<small>${num(learning.validationSamples)} ${t('validation examples','примеров валидации')}</small>`:''}
+      ${latest?`<small>${t('Epoch','Эпоха')} ${num(latest.epoch)} · ${t('Training','Обучение')}</small><div class="metrics">${learningMetrics(latest.train)}</div>
+      ${latest.validation?`<small>${t('Validation','Валидация')}</small><div class="metrics">${learningMetrics(latest.validation)}</div>`:''}`:''}
+      ${learning.exposureComplete===false?`<small>${t('Earlier training history is incomplete. Independent test data cannot be guaranteed.','История прежнего обучения неполна. Независимость тестовых данных не гарантируется.')}</small>`:''}
+      ${history.length>1?`<details><summary>${t('Epoch history','История эпох')} · ${num(history.length)}</summary><div class="epoch-history">${history.slice().reverse().map(e=>
+        `<div><small>${t('Epoch','Эпоха')} ${num(e.epoch)}</small><div class="metrics">${learningMetrics(e.train)}</div>${e.validation?`<small>${t('Validation','Валидация')}</small><div class="metrics">${learningMetrics(e.validation)}</div>`:''}</div>`).join('')}</div></details>`:''}
+    </div>`;
+  }
   function channelValues(values){
     const records=Object.entries(values||{});
     return records.length?`<div class="signal-values">${records.map(([name,value])=>`<div><span class="break">${esc(name)}</span><strong>${esc(numeric(value))}</strong></div>`).join('')}</div>`:'';
@@ -188,13 +231,19 @@ export function createViews({t, icon, button, mini, opt, field, num, bytes, pct,
       ${rounds.length?`<div class="group"><div class="row between"><h3>${t('Execution trace','Трасса выполнения')}</h3><small>${num(trace.length)} ${t('steps','шагов')}</small></div>
         ${rounds.map(([round,steps],i)=>`<details class="trace-round" ${i===rounds.length-1?'open':''}><summary>${t('Round','Раунд')} ${num(round)} · ${num(steps.length)} ${t('steps','шагов')}</summary><div>${steps.map(renderStep).join('')}</div></details>`).join('')}</div>`:''}`;
   }
-  function resultPanel({project,output,previous,evaluation}){
-    if(evaluation)return evaluationPanel(evaluation);
+  function resultPanel({project,output,previous,evaluation,target}){
+    if(evaluation)return evaluationPanel(evaluation,project?.experts.find(e=>String(e.id)===target)?.name);
     const nameOf=id=>project?.experts.find(e=>e.id===id)?.name||'';
     if(!output)return `<h2>${t('Prediction','Прогноз')}</h2><p class="lead">${t('Run a test to see the outputs and active experts.','Запустите тест, чтобы увидеть результаты и активных экспертов.')}</p>`;
     const {result:r,baseline,rss}=output;
+    const expert=project?.experts.find(e=>String(e.id)===output.target&&e.epochs>0);
+    const feedback=expert?`<div class="group stack"><small>${t('Use a verified target to teach this expert.','Обучите эксперта по проверенному целевому результату.')}</small>${button('feedback-'+expert.id,t('Teach from this test','Обучить на этом примере'),'','ghost')}</div>`:'';
+    const rgb=['r','g','b'].map(key=>r.values?.[key]);
+    const pixel=['self-images','self-frames','self-video'].includes(expert?.learning?.source)&&rgb.every(value=>Number.isFinite(value)&&Math.abs(value)<=1)?
+      rgb.map(value=>Math.round((value+1)*127.5)):null;
+    const color=pixel?`<div class="row group"><span class="pixel-color" style="background:rgb(${pixel.join(',')})"></span><div><strong>${t('Predicted center pixel','Прогноз центрального пикселя')}</strong><br><small>RGB ${pixel.join(', ')}</small></div></div>`:'';
     if(r.rounds!=null || r.values!=null || r.text!=null || r.trace?.some(s=>s.values!=null||s.text!=null||s.round!=null))
-      return flowResultPanel(project,output);
+      return flowResultPanel(project,output)+color+feedback;
     const expertSteps=r.trace.filter(s=>s.expert);
     const routes=r.trace.filter(s=>s.kind==='router');
     const mechanics=[...new Set(r.trace.filter(s=>s.kind==='aggregate'||s.mode==='refine').map(s=>s.mode==='mixture'?t('Neural mixture','Нейросетевая смесь'):s.mode==='vote'?t('Vote share','Доля голосов'):s.mode==='refine'?t('Sequential averaging','Последовательное усреднение'):t('Mean probability','Средняя вероятность')))];
@@ -207,7 +256,7 @@ export function createViews({t, icon, button, mini, opt, field, num, bytes, pct,
       ${expertSteps.some(s=>s.weight!=null)?`<div class="group stack"><h3>${t('Gate weights','Веса шлюза')}</h3>${scores(expertSteps.map(s=>nameOf(s.expert)),expertSteps.map(s=>s.weight))}</div>`:''}
       ${baseline?.probabilities?.length||previous?.text===output.text&&previous.result?.probabilities?.length?`<div class="group stack">${baseline?.probabilities?.length?summaryRow(t('Alone · ','Отдельно · ')+nameOf(output.compare),baseline):''}${previous?.text===output.text&&previous.result?.probabilities?.length?summaryRow(t('Previous run','Предыдущий запуск'),previous.result):''}</div>`:''}
       ${circuitMetrics(r,rss)}
-      <details class="group"><summary>${t('Individual probabilities','Вероятности по экспертам')}</summary><div class="stack">${expertSteps.map(s=>distribution(s,s.raw)).join('')}</div></details>`;
+      <details class="group"><summary>${t('Individual probabilities','Вероятности по экспертам')}</summary><div class="stack">${expertSteps.map(s=>distribution(s,s.raw)).join('')}</div></details>${feedback}`;
   }
   function namedInputs(model,fields,example){
     const values=model.namedQuery?.()??null;
@@ -238,21 +287,25 @@ export function createViews({t, icon, button, mini, opt, field, num, bytes, pct,
     const classic=list.filter(e=>!['signal','signal-classifier','reply'].includes(e.kind));
     const legacyDemo=!graphFlow&&classic.some(e=>e.labels?.join(',')==='Billing,Delivery,Returns');
     const flowDemo=graphFlow&&['network','text-flow'].includes(project?.demoScenario);
+    const single=list.find(e=>String(e.id)===target);
+    const visual=single&&['self-images','self-frames','self-video','image-classes'].includes(single.learning?.source);
     const systems=(project?opt('graph',t('Current graph','Текущий граф'),target==='graph'):'')+list.map(e=>opt(e.id,e.name,String(e.id)===target)).join('')+(legacyDemo?opt('reply',t('Help desk chat · demo','Чат поддержки · демо'),replyMode):'')+(worker.ready?opt('chat',t('Local chat','Локальный чат'),target==='chat'):'');
     return `<div class="page play"><section class="stack">
       ${field(t('System','Система'),`<select id="system">${systems}</select>`)}
       ${replyMode?`<p>${t('The graph chooses the topic. A small offline model generates one support tip per message. It has no access to orders.','Граф выбирает тему. Небольшая локальная сеть формирует одну подсказку на каждое сообщение. Доступа к заказам нет.')}</p>`:chatMode?`<p>${t('Generation uses one local language model. Multiple choice uses the fixed six-model worker.','Текст генерирует одна локальная языковая модель. Для выбора ответа используется отдельная группа из шести моделей.')}</p>`:''}
-      ${flow&&fields.length?namedInputs(model,fields,example):field(chatMode?t('Message','Сообщение'):flow?t('Text or named JSON input','Текст или именованный JSON-ввод'):t('Text to classify','Текст для классификации'),`<textarea id="query" rows="4" maxlength="${chatMode?4000:flow?16384:8192}" placeholder="${t('Type a message…','Введите сообщение…')}">${esc(chatMode?'':text)}</textarea>`)}
+      ${visual?`<div class="row wrap">${button('imageInput',t('Load image','Загрузить изображение'),'open','ghost')}<small>${single.learning.source==='image-classes'?t('4×4 RGB averages','Средние RGB в сетке 4×4'):t('Center RGB neighborhood','Окрестность центрального пикселя')}</small></div>`:''}
+      ${flow&&fields.length?(visual?`<details id="visualFeatures"><summary>${t('Numerical image features','Числовые признаки изображения')} · ${fields.length}</summary>${namedInputs(model,fields,example)}</details>`:namedInputs(model,fields,example)):field(chatMode?t('Message','Сообщение'):flow?t('Text or named JSON input','Текст или именованный JSON-ввод'):t('Text to classify','Текст для классификации'),`<textarea id="query" rows="4" maxlength="${chatMode?4000:flow?16384:8192}" placeholder="${t('Type a message…','Введите сообщение…')}">${esc(chatMode?'':text)}</textarea>`)}
       ${flow&&!fields.length?`<div class="flow-input-help"><small>${t('Enter text or a JSON object with text and numerical fields.','Введите текст или объект JSON с текстом и числовыми полями.')}</small>${example?button('inputExample',t('Use example input','Подставить пример'),'','ghost'):''}</div>`:''}
       ${replyMode?'':chatMode?`<details><summary>${t('Multiple choice','Варианты ответа')}</summary>${field(t('One option per line (2–5)','По одному варианту в строке (2–5)'),'<textarea id="choices"></textarea>')}</details>`:target==='graph'&&!flow&&classic.length?field(t('Compare with','Сравнить с'),`<select id="compare">${opt('',t('No comparison','Без сравнения'),!compare)}${classic.map(e=>opt(e.id,e.name,compare===String(e.id))).join('')}</select>`):''}
       <div class="row between">${button('run',chatMode?t('Send','Отправить'):t('Run test','Запустить тест'),'play','primary','title="Ctrl+Enter"')}${chatMode?button('clearChat',t('Clear','Очистить'),'','ghost'):button('go-builder',t('View graph','К графу'),'builder','ghost')}</div>
-      ${target==='graph'&&list.length?`<details><summary>${t('Evaluate a test set','Проверить на выборке')}</summary>
-        <p>${flow?t('Compare compatible graph variants on new numerical targets or text responses.','Сравните совместимые варианты графа по новым числовым целям или текстовым ответам.'):t('Compare the current graph with saved variants. Use new examples for every class.','Сравните граф с сохранёнными вариантами. Используйте новые примеры для всех классов.')}</p>
-        <div class="row wrap">${button('evaluate',t('Open CSV','Открыть CSV'),'open')}${legacyDemo?button('evaluate-demo',t('24 demo examples','24 примера демо'),'','ghost'):flowDemo?button('evaluate-demo',t('Demo test set','Демо-выборка'),'','ghost'):''}</div></details>`:''}
+      ${(target==='graph'&&list.length||single)?`<details><summary>${t('Evaluate a test set','Проверить на выборке')}</summary>
+        <p>${single?t('Use independent labeled examples to evaluate this expert.','Проверьте эксперта на независимых примерах с целевыми значениями.'):flow?t('Compare compatible graph variants on new numerical targets or text responses.','Сравните совместимые варианты графа по новым числовым целям или текстовым ответам.'):t('Compare the current graph with saved variants. Use new examples for every class.','Сравните граф с сохранёнными вариантами. Используйте новые примеры для всех классов.')}</p>
+        <div class="row wrap">${button('evaluate',t('Open CSV','Открыть CSV'),'open')}${!single?(legacyDemo?button('evaluate-demo',t('24 demo examples','24 примера демо'),'','ghost'):flowDemo?button('evaluate-demo',t('Demo test set','Демо-выборка'),'','ghost'):''):''}</div></details>`:''}
+      ${target==='graph'&&list.length?button('goal',t('Train toward a graph goal','Обучить по цели графа'),'','ghost'):''}
       <p class="error" id="playError" role="alert"></p></section>
       <section class="result" id="results">${chatMode?`<h2>${t('Conversation','Диалог')}</h2><div class="chatlog group" id="chatlog">${replyMode?model.replies.map(c=>`<div>${esc(c.q)}</div><p>${esc(c.text)}<br><small>${esc(c.class)} · ${c.elapsed_ms.toFixed(2)} ${t('ms','мс')} · ${num(c.result.active)} + ${num(c.generator_params)} ${t('active parameters','активных параметров')} · RAM ${bytes(c.rss)}</small></p>`).join(''):chat.map(c=>`<div>${esc(c.q)}</div><p>${esc(c.a)}<br><small>${esc(c.meta)}</small></p>`).join('')}</div>`:resultPanel(model)}</section>
       </div>`;
   }
 
-  return {home, experts, settings, resultPanel, playground, architectureFamily, activationName, architectureDescription, architectureLayers, resourceEstimate, trainingDeviceName, trainingHint, trainingPicker, trainingInfo, trainingSummary};
+  return {home, experts, settings, resultPanel, playground, architectureFamily, activationName, architectureDescription, architectureLayers, resourceEstimate, trainingDeviceName, trainingHint, trainingPicker, trainingInfo, trainingSummary, learningMetrics, learningHistory};
 }

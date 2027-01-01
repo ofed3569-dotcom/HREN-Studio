@@ -1,6 +1,6 @@
 # HREN Studio
 
-Copyright (c) 2026 me@olegfed.ru
+Copyright (c) 2026-2027 me@olegfed.ru
 
 For project questions or [commercial licensing](COMMERCIAL.md), contact [me@olegfed.ru](mailto:me@olegfed.ru).
 

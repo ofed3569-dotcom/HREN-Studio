@@ -17,7 +17,7 @@ for (const name of [`hren-studio-${version}-source.zip`, `HREN-Studio-${version}
 }
 const license = read('LICENSE');
 const notices = read('THIRD-PARTY-NOTICES.txt');
-assert.match(credit, /^Copyright \(c\) \d{4} .*me@olegfed\.ru/);
+assert.match(credit, /^Copyright \(c\) \d{4}(?:-\d{4})? .*me@olegfed\.ru/);
 const expression = 'GPL-3.0-only OR LicenseRef-HREN-Commercial';
 assert.ok(cargo.includes('license = "' + expression + '"'));
 assert.ok(read('COPYRIGHT').includes('SPDX-License-Identifier: ' + expression));

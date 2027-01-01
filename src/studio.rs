@@ -4,10 +4,15 @@
 mod capacity;
 mod evaluation;
 mod experts;
+mod goal;
+mod learning;
 mod recovery;
 mod request;
 mod session;
 mod training;
+mod video;
+mod visual;
+mod web;
 
 use crate::{compat::Runner, system};
 use anyhow::{Context, Result};
@@ -29,6 +34,15 @@ pub struct Studio {
 
 pub trait Files {
     fn choose(&self, extension: &str, save: bool) -> Option<PathBuf>;
+    fn choose_folder(&self) -> Option<PathBuf> {
+        None
+    }
+    fn choose_image(&self) -> Option<PathBuf> {
+        self.choose("png", false)
+    }
+    fn choose_video(&self) -> Option<PathBuf> {
+        self.choose("mp4", false)
+    }
 }
 
 impl Studio {

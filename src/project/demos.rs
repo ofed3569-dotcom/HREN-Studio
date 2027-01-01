@@ -3,7 +3,7 @@
 
 //! Each expert owns its dataset and optimizer. The global tasks are evaluated
 //! on separate rows after the independently fitted models are connected.
-use super::{DATA, Expert, Project};
+use super::{DATA, Expert, LearningState, Project};
 use crate::{
     graph::{Edge, Graph, Node},
     network::{Config, Network, Sample, parse_training_csv},
@@ -43,7 +43,8 @@ fn add(
 ) -> Result<()> {
     let id = project.next_id()?;
     let data = parse_training_csv(source, kind)?;
-    let model = Network::new(kind, &data, 41 + u64::from(id))?;
+    let seed = 41 + u64::from(id);
+    let model = Network::new(kind, &data, seed)?;
     project.experts.push(Expert {
         id,
         name: name.into(),
@@ -58,6 +59,7 @@ fn add(
             checkpoint: 0,
         },
         remaining: epochs,
+        learning: Some(LearningState::new("example", seed, true)),
     });
     Ok(())
 }

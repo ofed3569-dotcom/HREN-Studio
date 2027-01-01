@@ -4,13 +4,16 @@
 use super::{
     Files, evaluation,
     experts::{self, Mutation},
+    goal,
+    learning::{self, SelectedData},
     recovery,
     request::{ExpertCommand, SessionCommand, graph, number, safe_pick, string},
     training::Training,
+    video, visual, web,
 };
 use crate::{
     graph::Graph,
-    network::{Sample, parse_csv, parse_training_csv},
+    network::{parse_csv, parse_sequence_csv, parse_training_csv},
     project::{
         Project, Variant, check_memory, demo_plan, name_ok, read_json, read_limited, write_json,
     },
@@ -24,18 +27,6 @@ use std::path::{Path, PathBuf};
 #[derive(Serialize, Deserialize, Default)]
 struct Recent {
     paths: Vec<PathBuf>,
-}
-
-struct SelectedData {
-    kind: String,
-    rows: Vec<Sample>,
-}
-
-impl SelectedData {
-    fn compatible(&self, kind: &str) -> bool {
-        let text = |value: &str| matches!(value, "word" | "char" | "hybrid");
-        self.kind == kind || (text(&self.kind) && text(kind))
-    }
 }
 
 #[derive(Default)]
@@ -82,7 +73,8 @@ impl Session {
     }
 
     fn check_csv(&self, project: &Project, existing: bool, v: &Value) -> Result<()> {
-        if v["source"] != "csv" {
+        let source = v["source"].as_str().unwrap_or_default();
+        if !learning::selected_source(source) {
             return Ok(());
         }
         let kind = if existing {
@@ -91,10 +83,18 @@ impl Session {
             string(&v["kind"])?
         };
         ensure!(
-            self.csv.as_ref().is_some_and(|data| data.compatible(kind)),
+            self.csv
+                .as_ref()
+                .is_some_and(|data| data.compatible(kind, source)),
             "csv"
         );
         Ok(())
+    }
+
+    fn select_data(&mut self, data: SelectedData, name: &str) -> Value {
+        let meta = data.metadata(name);
+        self.csv = Some(data);
+        meta
     }
 
     pub(super) fn request(
@@ -236,11 +236,28 @@ impl Session {
             }
             SessionCommand::Evaluate => {
                 let p = self.project.as_ref().context("project")?;
-                let graph = graph(&v["graph"])?;
                 check_memory(
                     system::available(),
                     96 * 1024 * 1024 + p.working_bytes().saturating_mul(2),
                 )?;
+                if v["single"].is_number() {
+                    let id = number(&v["single"])?;
+                    let kind = &p.by_id(id)?.model.kind;
+                    let data = if v["demo"] == true
+                        && matches!(kind.as_str(), "word" | "char" | "hybrid")
+                    {
+                        parse_csv(evaluation::EXAMPLES)?
+                    } else {
+                        let Some(file) = safe_pick(files, "csv", false)? else {
+                            return Ok(Value::Null);
+                        };
+                        let bytes = read_limited(&file, 4 * 1024 * 1024)?;
+                        parse_training_csv(std::str::from_utf8(&bytes).context("csv")?, kind)
+                            .context("csv")?
+                    };
+                    return evaluation::compare_expert(p, id, &data);
+                }
+                let graph = graph(&v["graph"])?;
                 if graph.is_flow(&p.experts) {
                     let (task, data) = if v["demo"] == true {
                         if let Some((kind, source)) = p.evaluation_example() {
@@ -283,8 +300,41 @@ impl Session {
                 self.project = Some(p);
                 self.csv = None;
             }
+            SessionCommand::TrainGoal => {
+                training.reset();
+                let existing = self.project.as_ref().context("project")?;
+                let Some(file) = safe_pick(files, "csv", false)? else {
+                    return Ok(Value::Null);
+                };
+                let bytes = read_limited(&file, 4 * 1024 * 1024)?;
+                let (task, data) =
+                    evaluation::read_flow(std::str::from_utf8(&bytes).context("csv")?)?;
+                let config: goal::GoalConfig =
+                    serde_json::from_value(v["config"].clone()).context("config")?;
+                check_memory(
+                    system::available(),
+                    96 * 1024 * 1024 + existing.working_bytes().saturating_mul(4),
+                )?;
+                let mut p = existing.clone();
+                let draft = graph(&v["graph"])?;
+                p.graph = draft.clone();
+                p.validate()?;
+                trained = training.goal(&mut p, &draft, task, &data, config)?;
+                stopped = trained["stopped"] == true;
+                p.validate()?;
+                self.project = Some(p);
+                self.csv = None;
+            }
             SessionCommand::Csv => {
-                let Some(path) = safe_pick(files, "csv", false)? else {
+                let source = v["source"].as_str().unwrap_or("csv");
+                let extension = match source {
+                    "csv" | "self-signal" => "csv",
+                    "self-text" => "txt",
+                    "self-vtt" => "vtt",
+                    "self-srt" => "srt",
+                    _ => bail!("dataset"),
+                };
+                let Some(path) = safe_pick(files, extension, false)? else {
                     return Ok(Value::Null);
                 };
                 let bytes = read_limited(&path, 36 * 1024 * 1024)?;
@@ -293,19 +343,151 @@ impl Session {
                 } else {
                     string(&v["kind"])?
                 };
-                let rows = parse_training_csv(std::str::from_utf8(&bytes).context("csv")?, kind)
-                    .context("csv")?;
-                let meta = json!({"name":path.file_name().unwrap_or_default().to_string_lossy(),"rows":rows.len()});
-                self.csv = Some(SelectedData {
-                    kind: kind.into(),
-                    rows,
-                });
+                let text = std::str::from_utf8(&bytes).context("csv")?;
+                let rows = match source {
+                    "csv" => parse_training_csv(text, kind).context("csv")?,
+                    "self-signal" => {
+                        ensure!(kind == "signal", "dataset");
+                        parse_sequence_csv(text).context("csv")?
+                    }
+                    "self-text" => {
+                        ensure!(kind == "reply", "dataset");
+                        learning::corpus(text)?
+                    }
+                    "self-vtt" | "self-srt" => {
+                        ensure!(kind == "reply", "dataset");
+                        learning::corpus(&web::subtitles(text, extension)?)?
+                    }
+                    _ => unreachable!(),
+                };
+                return Ok(self.select_data(
+                    SelectedData {
+                        kind: kind.into(),
+                        source: source.into(),
+                        rows,
+                        groups: vec![],
+                    },
+                    &path.file_name().unwrap_or_default().to_string_lossy(),
+                ));
+            }
+            SessionCommand::LoadUrl => {
+                ensure!(v["kind"] == "reply", "dataset");
+                let document = web::load(string(&v["url"])?)?;
+                let rows = learning::corpus(&document.text)?;
+                let mut meta = self.select_data(
+                    SelectedData {
+                        kind: "reply".into(),
+                        source: "self-url".into(),
+                        rows,
+                        groups: vec![],
+                    },
+                    &document.name,
+                );
+                meta["origin"] = json!(document.origin);
                 return Ok(meta);
+            }
+            SessionCommand::LoadImages => {
+                let kind = string(&v["kind"])?;
+                let source = string(&v["source"])?;
+                ensure!(
+                    matches!(
+                        (kind, source),
+                        ("signal", "self-images" | "self-frames")
+                            | ("signal-classifier", "image-classes")
+                    ),
+                    "dataset"
+                );
+                let Some(folder) = files.choose_folder() else {
+                    return Ok(Value::Null);
+                };
+                let seed = u64::from(number(&v["seed"])?);
+                let data = visual::load_folder(&folder, source, seed)?;
+                let count = data.files;
+                let mut meta = self.select_data(
+                    SelectedData {
+                        kind: kind.into(),
+                        source: source.into(),
+                        rows: data.rows,
+                        groups: data.groups,
+                    },
+                    &folder.file_name().unwrap_or_default().to_string_lossy(),
+                );
+                meta["files"] = json!(count);
+                return Ok(meta);
+            }
+            SessionCommand::LoadVideo => {
+                ensure!(v["kind"] == "signal", "dataset");
+                let Some(path) = files.choose_video() else {
+                    return Ok(Value::Null);
+                };
+                let seed = u64::from(number(&v["seed"])?);
+                let data = video::load_video(&path, seed)?;
+                let count = data.files;
+                let mut meta = self.select_data(
+                    SelectedData {
+                        kind: "signal".into(),
+                        source: "self-video".into(),
+                        rows: data.rows,
+                        groups: data.groups,
+                    },
+                    &path.file_name().unwrap_or_default().to_string_lossy(),
+                );
+                meta["files"] = json!(count);
+                return Ok(meta);
+            }
+            SessionCommand::ImageInput => {
+                let p = self.project.as_ref().context("project")?;
+                let expert = p.by_id(number(&v["id"])?)?;
+                let source = expert
+                    .learning
+                    .as_ref()
+                    .map(|state| state.source.as_str())
+                    .unwrap_or_default();
+                let mode = if matches!(
+                    source,
+                    "self-images" | "self-frames" | "self-video" | "image-classes"
+                ) {
+                    source
+                } else if expert
+                    .model
+                    .input_names()
+                    .iter()
+                    .all(|field| field.starts_with("cell"))
+                    && expert.model.input_names().len() == 48
+                {
+                    "image-classes"
+                } else if expert
+                    .model
+                    .input_names()
+                    .iter()
+                    .all(|field| field.starts_with('p'))
+                    && expert.model.input_names().len() == 24
+                {
+                    "self-images"
+                } else if expert
+                    .model
+                    .input_names()
+                    .iter()
+                    .all(|field| field.starts_with('p'))
+                    && expert.model.input_names().len() == 27
+                {
+                    "self-frames"
+                } else {
+                    bail!("image_source")
+                };
+                let Some(path) = files.choose_image() else {
+                    return Ok(Value::Null);
+                };
+                let input = visual::image_input(&path, mode)?;
+                expert.model.input_fingerprint(&input)?;
+                return Ok(
+                    json!({"text":input,"name":path.file_name().unwrap_or_default().to_string_lossy()}),
+                );
             }
             SessionCommand::Estimate => {
                 let p = self.project.as_ref().context("project")?;
                 self.check_csv(p, !v["id"].is_null(), v)?;
-                return experts::estimate(p, v, self.csv.as_ref().map(|d| d.rows.as_slice()));
+                return experts::estimate(p, v, self.csv.as_ref());
             }
             SessionCommand::Save => {
                 let p = self.project.as_mut().context("project")?;
@@ -375,21 +557,10 @@ impl Session {
                 if matches!(command, ExpertCommand::Add | ExpertCommand::Train) {
                     self.check_csv(existing, command == ExpertCommand::Train, v)?;
                 }
-                experts::admit_training(
-                    existing,
-                    command,
-                    v,
-                    self.csv.as_ref().map(|d| d.rows.as_slice()),
-                )?;
+                experts::admit_training(existing, command, v, self.csv.as_ref())?;
                 let mut p = existing.clone();
                 p.graph = graph(&v["graph"])?;
-                let mutation = experts::apply(
-                    &mut p,
-                    command,
-                    v,
-                    self.csv.as_ref().map(|d| d.rows.as_slice()),
-                    files,
-                )?;
+                let mutation = experts::apply(&mut p, command, v, self.csv.as_ref(), files)?;
                 if matches!(mutation, Mutation::Cancelled) {
                     return Ok(Value::Null);
                 }
@@ -439,7 +610,9 @@ mod tests {
             file: Some(PathBuf::from("previous.hren")),
             csv: Some(SelectedData {
                 kind: "hybrid".into(),
+                source: "csv".into(),
                 rows: vec![],
+                groups: vec![],
             }),
             ..Default::default()
         };

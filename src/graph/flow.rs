@@ -741,6 +741,7 @@ mod tests {
             data,
             config,
             remaining: 0,
+            learning: None,
         }
     }
 

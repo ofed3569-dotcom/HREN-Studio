@@ -1,9 +1,11 @@
 // Copyright (c) 2026 me@olegfed.ru
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-HREN-Commercial
 
+use super::goal::{self, GoalConfig, GoalReport};
 use crate::{
-    network::{Trainer, mixture},
-    project::{Mixture, Project},
+    graph::Graph,
+    network::{Assessment, Network, Sample, Trainer, mixture},
+    project::{EpochQuality, Expert, Mixture, Project},
     system,
 };
 use anyhow::{Context, Result, ensure};
@@ -43,6 +45,51 @@ fn training_error(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
+/// A fixed, reproducible monitor subset caps the extra inference work even
+/// for a very wide GPU-trained model. Metrics always report the rows used.
+fn assess(
+    model: &Network,
+    data: &[Sample],
+    stop: &impl Fn() -> bool,
+) -> Result<Option<Assessment>> {
+    if data.is_empty() {
+        return Ok(None);
+    }
+    let budget = (64_000_000usize / model.params().max(1)).clamp(1, 256);
+    let sample_count = data.len().min(budget);
+    let mut samples = Vec::new();
+    let mut rows = 0;
+    for index in 0..sample_count {
+        let row = &data[index * data.len() / sample_count];
+        let work = if model.is_reply() {
+            row.label.split_whitespace().count() + 1
+        } else {
+            1
+        };
+        if rows + work > budget {
+            continue;
+        }
+        rows += work;
+        samples.push(row.clone());
+    }
+    if samples.is_empty() {
+        return Ok(None);
+    }
+    model.assess(&samples, stop).map(Some)
+}
+
+fn quality(status: &mut Value, expert: &Expert) {
+    status["effectiveRate"] = json!(expert.model.effective_rate(&expert.config));
+    if let Some(state) = &expert.learning {
+        status["validationSamples"] = json!(state.validation.len());
+        if let Some(last) = state.history.last() {
+            status["trainMetrics"] = json!(last.train);
+            status["validationMetrics"] = json!(last.validation);
+            status["qualityEpoch"] = json!(last.epoch);
+        }
+    }
+}
+
 impl Training {
     pub(super) fn reset(&self) {
         self.stop.store(false, Ordering::Release);
@@ -55,6 +102,35 @@ impl Training {
 
     pub(super) fn progress(&self) -> Value {
         self.progress.lock().unwrap().clone()
+    }
+
+    pub(super) fn goal(
+        &self,
+        p: &mut Project,
+        graph: &Graph,
+        task: &str,
+        data: &[Sample],
+        config: GoalConfig,
+    ) -> Result<Value> {
+        let start = Instant::now();
+        let report = |value: &GoalReport| {
+            let mut status = json!(value);
+            status["elapsed"] = json!(start.elapsed().as_secs_f64());
+            status["rss"] = json!(system::rss());
+            status["device"] = json!("cpu");
+            *self.progress.lock().unwrap() = status;
+        };
+        let result = goal::train(
+            p,
+            graph,
+            task,
+            data,
+            config,
+            &|| self.stop.load(Ordering::Acquire),
+            &report,
+        )?;
+        report(&result);
+        Ok(self.progress())
     }
 
     /// Work on a private candidate until the gate and every expert are valid.
@@ -127,11 +203,18 @@ impl Training {
         };
         ensure!(!self.stop.load(Ordering::Acquire), "cancelled");
         for (id, model) in ids.iter().zip(models) {
-            p.experts
+            let expert = p
+                .experts
                 .iter_mut()
                 .find(|e| e.id == *id)
-                .context("missing_expert")?
-                .model = model;
+                .context("missing_expert")?;
+            expert.ensure_learning()?;
+            expert.model = model;
+            expert.record_training(&data)?;
+            let state = expert.ensure_learning()?;
+            state.source = "joint".into();
+            state.validation.clear();
+            state.history.clear();
         }
         p.mixture = Some(Mixture { experts: ids, gate });
         p.graph
@@ -190,6 +273,9 @@ impl Training {
                     }
                     return Err(training_error(error));
                 }
+                if e.model.epochs == 1 {
+                    e.record_current_training()?;
+                }
                 e.remaining -= 1;
                 done += 1;
             }
@@ -236,6 +322,7 @@ impl Training {
             let e = &p.experts[idx];
             let mut status = json!({"done":done,"total":total,"elapsed":elapsed,
                 "loss":e.model.loss,"rss":system::rss(),"eta":if done>0{Some(elapsed*((total-done) as f64)/(done as f64))}else{None}});
+            quality(&mut status, e);
             if let Some(reason) = fallback.as_ref() {
                 status["fallback"] = json!(reason);
             }
@@ -282,7 +369,38 @@ impl Training {
                 };
                 match result {
                     Ok(_) => {
-                        p.experts[idx].remaining -= 1;
+                        let expert = &mut p.experts[idx];
+                        expert.remaining -= 1;
+                        if done == 0 {
+                            expert.record_current_training()?;
+                        }
+                        let stop = || self.stop.load(Ordering::Acquire);
+                        let monitor = (|| -> Result<_> {
+                            let train = assess(&expert.model, &expert.data, &stop)?;
+                            let validation = if let Some(state) = &expert.learning {
+                                assess(&expert.model, &state.validation, &stop)?
+                            } else {
+                                None
+                            };
+                            Ok((train, validation))
+                        })();
+                        match monitor {
+                            Ok((train, validation)) => {
+                                if validation.is_some() && done == 0 {
+                                    expert.record_current_validation()?;
+                                }
+                                if train.is_some() || validation.is_some() {
+                                    let epoch = expert.model.epochs;
+                                    expert.ensure_learning()?.push_quality(EpochQuality {
+                                        epoch,
+                                        train,
+                                        validation,
+                                    });
+                                }
+                            }
+                            Err(error) if error.to_string() == "cancelled" => {}
+                            Err(error) => return Err(training_error(error)),
+                        }
                         break;
                     }
                     Err(error) if error.to_string() == "cancelled" => {
@@ -292,6 +410,7 @@ impl Training {
                         let mut status = json!({"done":done,"total":total,"epochRows":0,"epochTotal":rows,
                             "loss":p.experts[idx].model.loss,"elapsed":start.elapsed().as_secs_f64(),
                             "rss":system::rss(),"eta":null,"stopped":true});
+                        quality(&mut status, &p.experts[idx]);
                         if let Some(reason) = fallback.as_ref() {
                             status["fallback"] = json!(reason);
                         }
@@ -363,6 +482,7 @@ mod tests {
                 checkpoint: 0,
             },
             remaining: 2,
+            learning: None,
         });
         let training = Training::default();
         training.stop();

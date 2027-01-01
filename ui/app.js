@@ -1,7 +1,7 @@
 // Copyright (c) 2026 me@olegfed.ru
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-HREN-Commercial
 
-import {StudioViewModel, preset, expertDraft, ARCHITECTURE_CAPACITIES, validateArchitecture, parseLayerWidths, expertArchitecture, capacityFor, capacityLayers, trainingPosition} from './view-model.mjs';
+import {StudioViewModel, preset, expertDraft, feedbackDraft, ARCHITECTURE_CAPACITIES, validateArchitecture, parseLayerWidths, expertArchitecture, capacityFor, capacityLayers, trainingPosition} from './view-model.mjs';
 import {createDesktopApi} from './desktop-api.mjs';
 import {createViews} from './views.mjs';
 import {errorMessage} from './messages.mjs';
@@ -193,6 +193,7 @@ function builder(){
         `<div class="training-backend"><span>${t('Selected mode','Выбранный режим')}</span><strong class="break">${esc(requestedDevice())}</strong></div>
         <p>${t('Saved variants use the same weights. Save a project copy first to keep the current weights.','Варианты используют общие веса. Для сохранения прежних весов сначала сохраните копию проекта.')}</p>`))await training('trainMixture',{});
     },
+    trainGoal:()=>goalEditor(),
     run:()=>{vm.selectSystem('graph');go('playground')},
     add:()=>{go('experts');wizard()},notify,confirm:ask});
 }
@@ -243,7 +244,7 @@ function readArchitecture(showError=false){
   return true;
 }
 function estimateKey(){
-  return JSON.stringify([edit.id,edit.kind,edit.source,edit.csv,edit.architecture,edit.config,vm.trainingDevice]);
+  return JSON.stringify([edit.id,edit.kind,edit.source,edit.csv,edit.architecture,edit.config,edit.profile,edit.validationPercent,edit.seed,vm.trainingDevice]);
 }
 function updateEstimatePanel(){
   const panel=$('architectureEstimate');
@@ -287,6 +288,15 @@ function wizard(expert){
   edit=expertDraft(expert);
   wizardView(expert?2:1);
 }
+function dataPreview(data){
+  if(!data)return '';
+  const rows=Array.isArray(data.preview)?data.preview.slice(0,5):[];
+  const classes=Array.isArray(data.classes)?data.classes:[];
+  return `<div class="group stack"><strong class="break">${esc(data.name)} · ${num(data.rows)} ${t('examples','примеров')}</strong>
+    ${Number.isFinite(data.files)?`<small>${num(data.files)} ${['self-video','self-frames'].includes(edit.source)?t('frames used','кадров использовано'):t('images used','изображений использовано')}</small>`:''}
+    ${classes.length?`<small class="break">${classes.slice(0,12).map(c=>esc(c.label)+' · '+num(c.count)).join('  ·  ')}${classes.length>12?' …':''}</small>`:''}
+    ${rows.length?`<details open><summary>${t('Data preview','Предпросмотр данных')}</summary><div class="data-preview">${rows.map(r=>`<div><small>${esc(String(r.text??'').slice(0,600))}</small><strong>${esc(String(r.label??'').slice(0,600))}</strong></div>`).join('')}</div></details>`:''}</div>`;
+}
 function wizardView(n){
   resetEstimate();step=n;
   let html='',title='';
@@ -308,20 +318,38 @@ function wizardView(n){
       edit.kind==='signal-classifier' ? [t('Signal classification example','Пример классификации сигналов'),t('Normalized numerical inputs and class labels.','Нормированные числовые входы и метки классов.'),'in:<field>,…,label'] :
       edit.kind==='reply' ? [t('Text response example','Пример текстовых ответов'),t('Paired input texts and target responses.','Пары текстов и целевых ответов.'),'text,response'] :
       [t('Help desk example','Сообщения в поддержку'),t('60 messages about billing, delivery and returns.','60 обращений об оплате, доставке и возврате.'),'text,label'];
-    html=`<div class="wizard-types">${current?.samples?`<button data-action="source-current" class="${edit.source==='current'?'selected':''}">${icon('file')}<span>${t('Current data','Текущие данные')}<small>${current.samples} ${t('examples','примеров')}</small></span></button>`:''}
+    const self=edit.source.startsWith('self-')||edit.source==='image-classes';
+    const fileButton=(source,action,label,hint)=>`<button data-action="${action}" class="${edit.source===source?'selected':''}">${icon('open')}<span class="break">${label}<small>${hint}</small></span></button>`;
+    html=`<div class="wizard-types">${current?.samples?`<button data-action="source-current" class="${edit.source==='current'?'selected':''}">${icon('file')}<span>${t('Current data','Текущие данные')}<small>${current.samples} ${t('examples','примеров')}${current.learning?.validationSamples?' · '+num(current.learning.validationSamples)+' '+t('validation','валидация'):''}</small></span></button>`:''}
       <button data-action="source-example" class="${edit.source==='example'?'selected':''}">${icon('play')}<span>${esc(dataHints[0])}<small>${esc(dataHints[1])}</small></span></button>
-      <button data-action="csv" class="${edit.source==='csv'?'selected':''}">${icon('open')}<span class="break">${edit.csv?esc(edit.csv.name)+' · '+edit.csv.rows:t('Choose CSV file','Выбрать CSV')}<small>UTF-8 · ${esc(dataHints[2])}</small></span></button></div>
+      ${fileButton('csv','csv',t('Choose CSV file','Выбрать CSV'),'UTF-8 · '+esc(dataHints[2]))}</div>
+      ${['signal','reply','signal-classifier'].includes(edit.kind)?`<details class="group stack" ${self?'open':''}><summary>${edit.kind==='signal-classifier'?t('Image data','Данные изображений'):t('Self-learning sources','Источники самообучения')}</summary><div class="wizard-types">
+        ${edit.kind==='signal'?fileButton('self-signal','csv-signal',t('CSV signal sequence','Последовательность сигналов CSV'),t('Named columns, values −1 to 1; predict the next row.','Именованные столбцы, значения от −1 до 1; прогноз следующей строки.'))+
+        fileButton('self-images','loadImages-images',t('Image folder','Папка изображений'),t('PNG, JPEG, BMP · predict center RGB from its eight neighbors.','PNG, JPEG, BMP · прогноз RGB центрального пикселя по восьми соседям.'))+
+        fileButton('self-frames','loadImages-frames',t('Folder of video frames','Папка кадров видео'),t('Sort frames by filename (e.g. 0001.png). Previous 3×3 RGB patch → next center pixel.','Имена кадров по порядку (например, 0001.png). Предыдущая область RGB 3×3 → центральный пиксель следующего кадра.'))+
+        fileButton('self-video','loadVideo',t('Local video file','Локальный видеофайл'),t('MP4, MOV, AVI · decoded frames at about 1 fps from up to 120 seconds, subject to resource limits.','MP4, MOV, AVI · декодирование примерно одного кадра в секунду из фрагмента до 120 секунд с учётом ресурсов.')):
+        edit.kind==='signal-classifier'?fileButton('image-classes','loadImages-classes',t('Class folders','Папки классов'),t('One subfolder per class · classify 4×4 spatial RGB averages.','По подпапке на класс · классификация по средним RGB в сетке 4×4.')):
+        fileButton('self-text','csv-text',t('Text corpus · TXT','Текстовый корпус · TXT'),t('Learns to continue text from its preceding words.','Обучение продолжению текста по предыдущим словам.'))+
+        `<div class="two">${fileButton('self-vtt','csv-vtt','VTT',t('Captions','Субтитры'))}${fileButton('self-srt','csv-srt','SRT',t('Captions','Субтитры'))}</div>
+        <div class="stack">${field(t('Web page or captions URL','Адрес веб-страницы или субтитров'),'<input type="url" id="sourceUrl" placeholder="https://…" maxlength="2048" required>')}${button('loadUrl',t('Load text','Загрузить текст'),'','ghost')}<small>${t('Open web text or subtitle files.','Открытый текст веб-страницы или файл субтитров.')}</small></div>`}
+        ${edit.kind!=='reply'?field(t('Image sampling seed','Начальное число для выборки изображений'),`<input id="visualSeed" type="number" min="0" max="4294967295" step="1" value="${edit.seed}" required>`):''}
+        </div></details>`:''}
+      ${edit.source==='csv'||self?dataPreview(edit.csv):''}
+      ${['self-images','self-frames','self-video','image-classes'].includes(edit.source)?`<small>${t('Use several distinct images or frame pairs for a separate validation set.','Для отдельной проверочной выборки используйте несколько разных изображений или пар кадров.')}</small>`:''}
       <p class="small">${t('The project will include a copy of the training data.','Копия обучающих данных войдёт в файл проекта.')}</p>`;
   }else{
     title=t('Training profile','Режим обучения');
     const c=edit.config;
     const input=(key,label,min,max,inc=1)=>field(label,`<input type="number" id="cfg-${key}" min="${min}" max="${max}" step="${inc}" value="${c[key]}" required>`);
-    html=architectureControls()+`<div class="segments">${Object.entries({fast:t('Fast','Быстро'),balanced:t('Balanced','Баланс'),quality:t('Quality','Качество'),custom:t('Custom','Вручную')}).map(([k,v])=>button('profile-'+k,v,'',edit.profile===k?'selected':'')).join('')}</div>
+    html=architectureControls()+`<div class="segments">${Object.entries({fast:t('Fast','Быстро'),balanced:t('Balanced','Баланс'),quality:t('Extended','Расширенный'),custom:t('Custom','Вручную')}).map(([k,v])=>button('profile-'+k,v,'',edit.profile===k?'selected':'')).join('')}</div>
       ${edit.profile==='custom'?`<div class="two">${input('epochs',t('Epochs','Эпохи'),1,1000)}${input('rate',t('Learning rate','Скорость обучения'),0.0000001,1,'any')}
       ${input('batch',t('Batch size','Размер пакета'),1,1024)}${field(t('Optimizer','Оптимизатор'),`<select id="cfg-optimizer">${opt('adam','Adam',c.optimizer==='adam')}${opt('sgd','SGD',c.optimizer==='sgd')}</select>`)}</div>
       <details><summary>${t('Advanced','Дополнительно')}</summary><div class="two">${input('accumulation',t('Batches per update','Пакетов на шаг'),1,1024)}${input('checkpoint',t('Save every N epochs','Сохранять через N эпох'),0,1000)}</div>
       <small>${t('0 disables periodic saves. Saves replace the checkpoint for this editing session.','0 отключает периодическую запись. Обновляется точка текущего сеанса проекта.')}</small></details>`:
-      `<p>${t('Training epochs','Число эпох')} · ${c.epochs}</p>`}
+       `<small>${t('The profile adapts the number of epochs and learning rate to this dataset.','Режим рассчитывает число эпох и скорость обучения по выборке.')}</small>`}
+      ${edit.source==='current'?`<small>${t('The existing validation set is retained.','Сохраняется прежняя проверочная выборка.')}</small>`:
+      field(t('Validation, % (0–40)','Валидация, % (0–40)'),`<input type="number" id="validationPercent" min="0" max="40" step="1" value="${edit.validationPercent}" required>`)}
+      <details><summary>${t('Reproducibility','Воспроизводимость')}</summary>${field(t('Random seed','Начальное число генератора'),`<input id="trainingSeed" type="number" min="0" max="4294967295" step="1" value="${edit.seed}" ${['self-images','self-frames','self-video','image-classes'].includes(edit.source)?'readonly':''} required>`)}</details>
       <div class="training-device-field"><strong>${t('Training device','Устройство обучения')}</strong>${screens.trainingPicker(vm)}</div>
       <div class="resource-panel" id="architectureEstimate" aria-live="polite"></div>`;
   }
@@ -332,6 +360,15 @@ function wizardView(n){
   if(step===3)scheduleEstimate();
 }
 function readConfig(showError=true){
+  for(const [id,key] of [['validationPercent','validationPercent'],['trainingSeed','seed']]){
+    const el=$(id);
+    if(!el)continue;
+    if(!el.checkValidity()){
+      if(showError){if(el.closest('details'))el.closest('details').open=true;el.reportValidity()}
+      return false;
+    }
+    edit[key]=Number(el.value);
+  }
   if(edit.profile!=='custom')return true;
   const next={};
   for(const key of Object.keys(edit.config)){
@@ -353,10 +390,10 @@ async function mutate(cmd,params){
 }
 async function training(cmd,args){
   if(blocking)return;
-  const joint=cmd==='trainMixture';
+  const joint=cmd==='trainMixture', feedback=args.source==='feedback';
   const title=joint?t('Neural mixture','Нейросетевая смесь'):args.name||vm.project.experts.find(e=>e.id===args.id)?.name;
   blocking=true;
-  modal(t('Training','Обучение')+' · '+title,`<progress id="progress"></progress><div class="training-backend" aria-live="polite"><span id="backendLabel">${t('Selected mode','Выбранный режим')}</span><strong class="break" id="backendName">${esc(requestedDevice())}</strong></div><p id="stat">${t('Preparing data…','Подготовка данных…')}</p><div class="metrics" id="meters"></div>${joint?'':`<small>${t('Stopping keeps only completed epochs.','При остановке сохраняются только завершённые эпохи.')}</small>`}`,button('stop',joint?t('Cancel and discard updates','Отменить изменения'):t('Stop and save checkpoint','Остановить и сохранить')),t('Final step','Последний шаг'));
+  modal(t('Training','Обучение')+' · '+title,`<progress id="progress"></progress><div class="training-backend" aria-live="polite"><span id="backendLabel">${t('Selected mode','Выбранный режим')}</span><strong class="break" id="backendName">${esc(requestedDevice())}</strong><small id="backendFallback" class="break"></small></div><p id="stat">${t('Preparing data…','Подготовка данных…')}</p><div id="qualityMetrics"></div><div class="metrics" id="meters"></div>${joint?'':`<small>${t('Stopping keeps only completed epochs.','При остановке сохраняются только завершённые эпохи.')}</small>`}`,button('stop',joint?t('Cancel and discard updates','Отменить изменения'):t('Stop and save checkpoint','Остановить и сохранить')),t('Final step','Последний шаг'));
   let running=true;
   const clock=x=>x==null?'—':x.toFixed(2)+t(' s',' с');
   async function poll(){
@@ -372,8 +409,12 @@ async function training(cmd,args){
           const label=t('Actual device','Фактическое устройство');
           if($('backendLabel').textContent!==label)$('backendLabel').textContent=label;
           if($('backendName').textContent!==actual.backend)$('backendName').textContent=actual.backend;
+          if($('backendFallback').textContent!==actual.fallback)$('backendFallback').textContent=actual.fallback;
         }
-        $('meters').innerHTML=`<span>${t('Elapsed','Прошло')} <b>${clock(p.elapsed)}</b></span><span>${t('Remaining','Осталось')} <b>${clock(position.eta)}</b></span><span>RAM <b>${bytes(p.rss)}</b></span>${(actual?.memory||[]).map(({label,value})=>`<span>${esc(label)} <b>${esc(value)}</b></span>`).join('')}`;
+        $('qualityMetrics').innerHTML=`${p.trainMetrics?`<small>${t('Training','Обучение')}</small><div class="metrics">${screens.learningMetrics(p.trainMetrics)}</div>`:''}
+          ${p.validationMetrics?`<small>${t('Validation','Валидация')}</small><div class="metrics">${screens.learningMetrics(p.validationMetrics)}</div>`:''}
+          ${Number.isFinite(p.effectiveRate)?`<small>${t('Learning rate','Скорость обучения')} · ${Number(p.effectiveRate.toPrecision(6))}</small>`:''}`;
+        $('meters').innerHTML=`<span>${t('Elapsed','Прошло')} <b>${clock(p.elapsed)}</b></span><span>${t('Estimated remaining','Осталось, оценка')} <b>${clock(position.eta)}</b></span><span>RAM <b>${bytes(p.rss)}</b></span>${(actual?.memory||[]).map(({label,value})=>`<span>${esc(label)} <b>${esc(value)}</b></span>`).join('')}`;
       }
     }finally{if(running)setTimeout(()=>poll().catch(report),130)}
   }
@@ -390,20 +431,89 @@ async function training(cmd,args){
     }
     const e=cmd==='add'?vm.project.experts.at(-1):vm.project.experts.find(e=>e.id===args.id);
     const msg=s.stopped?t('Paused at last completed epoch','Сохранена последняя завершённая эпоха'):t('Training complete','Обучение завершено');
-    log(msg+' · '+e.name+' · '+t('Loss','Потери')+' '+(e.loss?.toFixed(6)??'—')+deviceNote);
-    notify(msg+' · '+e.name+deviceNote);closeModal();
+    const validation=e.learning?.history?.at(-1)?.validation;
+    const validationNote=Number.isFinite(validation?.loss)?' · '+t('Validation loss','Потери валидации')+' '+validation.loss.toFixed(5):'';
+    log(msg+' · '+e.name+' · '+t('Loss','Потери')+' '+(e.loss?.toFixed(6)??'—')+validationNote+deviceNote);
+    notify(msg+' · '+e.name+validationNote+deviceNote);closeModal();
   }catch(e){
-    if(!joint&&edit&&cmd!=='resume'){blocking=false;wizardView(3)}else closeModal();
+    if(!joint&&args===edit&&cmd!=='resume'){blocking=false;wizardView(3)}else closeModal();
     report(e)
-  }finally{blocking=false;running=false;go(joint?'builder':'experts')}
+  }finally{blocking=false;running=false;if(feedback){vm.selectSystem(String(args.id));go('playground')}else go(joint?'builder':'experts')}
 }
 function expertMenu(e){
   const inputNames=e.inputs?.length?e.inputs.map(esc).join(' · '):t('Text','Текст');
   const outputs=e.kind==='reply'?t('Generated text','Сгенерированный текст')+' · '+num(e.labels?.length||0)+' '+t('tokens','токенов'):(e.labels||[]).map(esc).join(' · ');
   modal(e.name,`<p class="break">${esc(kindName(e.kind))} · ${num(e.params)} ${t('parameters','параметров')}<br>${t('Architecture','Архитектура')} · ${esc(screens.architectureDescription(e))}<br>${t('Training examples','Примеры обучения')} · ${num(e.samples)}<br>${t('Loss','Потери')} · ${e.loss?.toFixed(6)??'—'}</p>
     <div class="expert-channels"><small>${t('Inputs','Входы')} · ${inputNames}</small><small>${t('Outputs','Выходы')} · ${outputs}</small></div>
+    ${screens.learningHistory(e)}
     <div class="menuList">${button('rename-'+e.id,t('Rename','Переименовать'),'edit','ghost')}${button('duplicate-'+e.id,t('Duplicate','Дублировать'),'copy','ghost')}
     ${button('export-'+e.id,t('Export model','Экспорт модели'),'up','ghost')}${button('remove-'+e.id,t('Remove','Удалить'),'trash','ghost danger')}</div>`);
+}
+function feedbackEditor(e){
+  if(vm.output?.target!==String(e.id)||vm.output.text!==vm.text||!e.epochs)return;
+  const result=vm.output.result, labels=e.labels||[];
+  let control;
+  if(e.kind==='signal'){
+    const values=Object.fromEntries(labels.map(name=>[name,result.values?.[name]??0]));
+    control=field(t('Expected output (JSON, −1 to 1)','Целевой выход (JSON, от −1 до 1)'),`<textarea id="feedbackTarget" rows="3" maxlength="16384">${esc(JSON.stringify(values))}</textarea>`);
+  }else if(e.kind==='reply'){
+    control=field(t('Correct response','Правильный ответ'),`<textarea id="feedbackTarget" rows="4" maxlength="16384">${esc(result.text||'')}</textarea>`);
+  }else{
+    const best=result.probabilities?.indexOf(Math.max(...result.probabilities))??-1;
+    control=field(t('Correct class','Правильный класс'),`<select id="feedbackTarget">${labels.map(label=>opt(label,label,label===result.labels?.[best])).join('')}</select>`);
+  }
+  modal(t('Teach expert','Обучить эксперта')+' · '+e.name,`
+    <div class="group stack"><small>${t('Input from this test','Вход из текущего теста')}</small><div class="break feedback-text">${esc(vm.output.text)}</div></div>
+    ${control}
+    <p class="small">${t('Confirm the target. This example is added to the existing training dataset; the architecture, vocabulary and output fields stay fixed. Five training epochs will update the expert.','Подтвердите целевой результат. Пример добавится к имеющимся обучающим данным; архитектура, словарь и выходные поля сохранятся. Эксперт обучится ещё пять эпох.')}</p>`,
+    cancel()+button('feedbackTrain-'+e.id,t('Confirm and train','Подтвердить и обучить'),'','primary'));
+  $('feedbackTarget').focus();
+}
+function goalEditor(){
+  modal(t('Train toward a graph goal','Обучение по цели графа'),`
+    <p>${t('Choose a CSV of target outputs for the current graph. CPU search tests small changes to expert weights and retains improvements on these examples.','Выберите CSV с целевыми выходами текущего графа. Поиск на CPU проверяет небольшие изменения весов экспертов и сохраняет улучшения на этих примерах.')}</p>
+    <small>${esc(t('CSV: text,label · text,response · in:<field>,out:<field>. Up to 256 examples. Use a separate test set to check quality.','CSV: text,label · text,response · in:<field>,out:<field>. До 256 примеров. Проверяйте качество на отдельной выборке.'))}</small>
+    <div class="two">${field(t('Iterations','Итерации'),'<input id="goalIterations" type="number" min="1" max="128" step="1" value="24" required>')}
+    ${field(t('Weight step','Шаг изменения веса'),'<input id="goalStep" type="number" min="0.00001" max="0.5" step="any" value="0.01" required>')}</div>
+    ${field(t('Random seed','Начальное число генератора'),'<input id="goalSeed" type="number" min="0" max="4294967295" step="1" value="42" required>')}
+    <small>${t('Graph variants share these weights. Save a project copy to retain the current weights.','Варианты графа используют общие веса. Для сохранения текущих весов запишите копию проекта.')}</small>`,
+    cancel()+button('goalStart',t('Choose CSV and train','Выбрать CSV и обучить'),'play','primary'));
+}
+async function trainGoal(){
+  const fields=['goalIterations','goalStep','goalSeed'].map($);
+  const invalid=fields.find(input=>!input.checkValidity());
+  if(invalid){invalid.reportValidity();return}
+  const [iterations,step,seed]=fields.map(input=>Number(input.value));
+  const destination=page;
+  blocking=true;
+  modal(t('Graph goal training','Обучение по цели графа'),`<progress id="goalProgress"></progress><p id="goalStatus">${t('Choose the target CSV…','Выберите целевой CSV…')}</p>
+    <div class="training-backend"><span>${t('Device','Устройство')}</span><strong>CPU</strong></div><div class="metrics" id="goalMetrics"></div>`,
+    button('stop',t('Stop and retain accepted updates','Остановить и сохранить принятые изменения')));
+  let running=true;
+  async function poll(){
+    if(!running)return;
+    try{
+      const progress=await vm.trainingProgress();
+      if(progress&&running){
+        $('goalProgress').max=progress.total;
+        $('goalProgress').value=progress.done;
+        $('goalStatus').textContent=`${progress.done} / ${progress.total} ${t('iterations','итераций')}`;
+        $('goalMetrics').innerHTML=`<span>${t('Initial loss','Начальные потери')} <b>${progress.initial_loss?.toFixed(6)??'—'}</b></span>
+          <span>${t('Current loss','Текущие потери')} <b>${progress.loss?.toFixed(6)??'—'}</b></span><span>${t('Accepted updates','Принятые изменения')} <b>${num(progress.accepted)}</b></span>`;
+      }
+    }finally{if(running)setTimeout(()=>poll().catch(report),130)}
+  }
+  setTimeout(()=>poll().catch(report),80);
+  try{
+    const state=await vm.editExpert('trainGoal',{config:{iterations,step,seed}});
+    if(state){
+      const result=state.training;
+      const msg=t('Goal training','Обучение по цели')+` · ${t('Loss','Потери')} ${result.initial_loss.toFixed(5)} → ${result.loss.toFixed(5)} · ${num(result.accepted)} ${t('accepted updates','принятых изменений')}`;
+      notify(msg);log(msg);
+    }
+    closeModal();
+  }catch(error){closeModal();report(error)}
+  finally{running=false;blocking=false;go(destination)}
 }
 function syncNamedForm(updateValues=true){
   const inputs=[...view.querySelectorAll('[data-named-input]')];
@@ -436,12 +546,14 @@ async function run(){
   if(namedInputs.length){
     if($('query').value!==vm.text){updateQuery($('query').value);syncNamedForm()}
     if(!vm.namedQuery()){
+      if($('visualFeatures'))$('visualFeatures').open=true;
       $('queryAdvanced').open=true;$('query').focus();
       $('playError').textContent=t('Correct the advanced JSON before testing.','Исправьте JSON перед запуском.');
       return;
     }
     const invalid=namedInputs.find(input=>!input.checkValidity());
     if(invalid){
+      if($('visualFeatures'))$('visualFeatures').open=true;
       $('playError').textContent=t('Enter a number from −1 to 1 for each input.','Введите число от −1 до 1 для каждого входа.');
       invalid.focus();invalid.reportValidity();return;
     }
@@ -479,7 +591,7 @@ async function about(){
   const [rights,license,notices]=await readNotices();
   if(page!=='settings'||dialog.open)return;
   modal(t('About HREN Studio','О HREN Studio'),`<div class="about stack">
-    <p>Hierarchical Recurrent Expert Network<br>0.3.0 · Public Alpha</p>
+    <p>Hierarchical Recurrent Expert Network<br>0.4.0 · Public Alpha</p>
     <p class="credit">${esc(rights.split('\n')[0])}</p>
     <strong class="terms">${t('GPLv3 + Commercial License','GPLv3 + коммерческая лицензия')}</strong>
     <p>${t('GNU GPLv3 allows commercial use and redistribution under its terms, without royalties. No warranty is provided to the extent permitted by law.','На условиях GNU GPLv3 программу можно распространять и использовать в бизнесе без отчислений. В пределах, разрешённых законом, программа предоставляется без гарантий.')}</p>
@@ -534,7 +646,45 @@ async function act(action){
     case 'source':edit.source=arg;wizardView(2);break;
     case 'csv':{
       const draft=edit;
-      if(await vm.chooseData(draft)&&edit===draft&&dialog.open)wizardView(2);
+      const source=arg?'self-'+arg:'csv';
+      if(await vm.chooseData(draft,source)&&edit===draft&&dialog.open)wizardView(2);
+      break;
+    }
+    case 'loadUrl':{
+      const draft=edit, input=$('sourceUrl');
+      if(!input.value.trim()||!input.checkValidity()){input.reportValidity();return}
+      const trigger=dialog.querySelector('[data-action=loadUrl]');
+      trigger.disabled=true;trigger.textContent=t('Loading…','Загрузка…');
+      blocking=true;
+      let loaded=false;
+      try{
+        loaded=await vm.loadUrl(draft,input.value);
+      }catch(error){throw Error(error instanceof RangeError?message('url'):error.message)}
+      finally{blocking=false;if(trigger.isConnected){trigger.disabled=false;trigger.textContent=t('Load text','Загрузить текст')}}
+      if(loaded&&edit===draft&&dialog.open)wizardView(2);
+      break;
+    }
+    case 'loadImages':{
+      const draft=edit, source=arg==='classes'?'image-classes':'self-'+arg;
+      const seed=$('visualSeed');
+      if(!seed.checkValidity()){seed.reportValidity();return}
+      blocking=true;
+      let loaded=false;
+      try{loaded=await vm.loadImages(draft,source,Number(seed.value))}
+      finally{blocking=false}
+      if(loaded&&edit===draft&&dialog.open)wizardView(2);
+      break;
+    }
+    case 'loadVideo':{
+      const draft=edit, seed=$('visualSeed'), trigger=dialog.querySelector('[data-action=loadVideo]');
+      if(!seed.checkValidity()){seed.reportValidity();return}
+      const label=trigger.innerHTML;
+      trigger.disabled=true;trigger.textContent=t('Decoding frames…','Декодирование кадров…');
+      blocking=true;
+      let loaded=false;
+      try{loaded=await vm.loadVideo(draft,Number(seed.value))}
+      finally{blocking=false;if(trigger.isConnected){trigger.disabled=false;trigger.innerHTML=label}}
+      if(loaded&&edit===draft&&dialog.open)wizardView(2);
       break;
     }
     case 'profile':edit.profile=arg;if(arg!=='custom')edit.config=preset(arg);wizardView(3);break;
@@ -545,6 +695,13 @@ async function act(action){
       $('playError').textContent='';
       const first=view.querySelector('[data-named-input]:not(:disabled)');
       if(first){$('queryAdvanced').open=false;first.focus()}else $('query').focus();
+      break;
+    }
+    case 'imageInput':{
+      view.inert=true;blocking=true;
+      try{
+        if(await vm.chooseImage()){playground();notify(t('Image features loaded','Признаки изображения загружены'))}
+      }finally{view.inert=false;blocking=false}
       break;
     }
     case 'next':
@@ -568,7 +725,17 @@ async function act(action){
     case 'stop':if(await vm.stopTraining()&&dialog.open){const b=dialog.querySelector('[data-action=stop]');if(b){b.disabled=true;b.textContent=t('Stopping…','Остановка…')}}break;
     case 'train':wizard(e);break;
     case 'resume':await training('resume',{id});break;
-    case 'test':vm.selectSystem(String(id));go('playground');break;
+    case 'test':if(e?.epochs>0){vm.selectSystem(String(id));go('playground')}break;
+    case 'feedback':if(e)feedbackEditor(e);break;
+    case 'feedbackTrain':{
+      if(!e||vm.output?.target!==String(e.id)||vm.output.text!==vm.text)return;
+      const draft=feedbackDraft(e,vm.output.text,$('feedbackTarget').value);
+      if(!draft)throw Error(message('feedback'));
+      await training('train',draft);
+      break;
+    }
+    case 'goal':goalEditor();break;
+    case 'goalStart':await trainGoal();break;
     case 'menu':expertMenu(e);break;
     case 'rename':renaming=id;modal(t('Rename expert','Переименовать эксперта'),field(t('Name','Имя'),`<input id="rename" maxlength="64" value="${esc(e.name)}">`),cancel()+button('renamed',t('Rename','Переименовать'),'','primary'));$('rename').select();break;
     case 'renamed':await mutate('rename',{id:renaming,name:$('rename').value});break;
@@ -611,7 +778,7 @@ document.addEventListener('change',ev=>{
     }
     refreshArchitectureControls();scheduleEstimate();
   }
-  if(id==='architectureActivation'||id.startsWith('cfg-'))scheduleEstimate();
+  if(id==='architectureActivation'||id.startsWith('cfg-')||['trainingSeed','validationPercent'].includes(id))scheduleEstimate();
   if(id==='system'){
     if(blocking){ev.target.value=vm.target;return}
     vm.selectSystem(value);playground();
@@ -619,7 +786,7 @@ document.addEventListener('change',ev=>{
   if(id==='compare'){vm.setComparison(value);$('results').innerHTML=screens.resultPanel(vm)}
 });
 document.addEventListener('input',ev=>{
-  if(ev.target.id==='architectureLayers'||ev.target.id.startsWith('cfg-'))scheduleEstimate();
+  if(ev.target.id==='architectureLayers'||ev.target.id.startsWith('cfg-')||['trainingSeed','validationPercent'].includes(ev.target.id))scheduleEstimate();
   if(ev.target.id==='query'&&!['chat','reply'].includes(vm.target)){
     updateQuery(ev.target.value);
     syncNamedForm();

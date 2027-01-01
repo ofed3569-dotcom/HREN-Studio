@@ -45,15 +45,22 @@ pub(super) struct Budget {
 }
 
 impl Budget {
-    pub(super) fn new(
+    pub(super) fn with_validation(
         project: &Project,
         replacing: Option<u32>,
         data: &[crate::network::Sample],
+        validation: &[crate::network::Sample],
     ) -> Result<Self> {
         let (mut project_storage, mut project_data) = project.storage_bound()?;
         if let Some(id) = replacing {
             let old = project.by_id(id)?;
-            let old_data = dataset_storage_bound(&old.data)?;
+            let old_data = dataset_storage_bound(&old.data)?.saturating_add(
+                old.learning
+                    .as_ref()
+                    .map(|state| dataset_storage_bound(&state.validation))
+                    .transpose()?
+                    .unwrap_or(0),
+            );
             project_storage = project_storage
                 .saturating_sub(expert_storage_bound(old.model.params()))
                 .saturating_sub(old_data);
@@ -61,7 +68,8 @@ impl Budget {
         } else {
             project.next_id()?;
         }
-        let data_bytes = dataset_storage_bound(data)?;
+        let data_bytes =
+            dataset_storage_bound(data)?.saturating_add(dataset_storage_bound(validation)?);
         Ok(Self {
             project_storage: project_storage.saturating_add(data_bytes),
             project_data: project_data.saturating_add(data_bytes),
