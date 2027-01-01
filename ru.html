@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>HREN Studio · Конструктор нейросетевых экспертов</title>
-<meta name="description" content="Обучайте независимых текстовых и числовых экспертов с настраиваемыми MLP на CPU или GPU. Оценивайте ресурсы и выполняйте рекуррентные графы в Windows.">
+<meta name="description" content="Обучайте независимых нейросетевых экспертов на текстах, веб-страницах, числовых рядах и изображениях. Проверяйте качество и соединяйте экспертов в рекуррентные сети. CPU и GPU в Windows.">
 <meta name="color-scheme" content="dark">
 <link rel="canonical" href="https://ofed3569-dotcom.github.io/HREN-Studio/ru.html">
 <link rel="alternate" hreflang="en" href="https://ofed3569-dotcom.github.io/HREN-Studio/">
@@ -14,7 +14,7 @@
 <meta property="og:site_name" content="HREN Studio">
 <meta property="og:locale" content="ru_RU">
 <meta property="og:title" content="HREN Studio · Конструктор нейросетевых экспертов">
-<meta property="og:description" content="Обучайте независимых текстовых и числовых экспертов с настраиваемыми MLP на CPU или GPU. Оценивайте ресурсы и выполняйте рекуррентные графы в Windows.">
+<meta property="og:description" content="Обучайте независимых нейросетевых экспертов на текстах, веб-страницах, числовых рядах и изображениях. Проверяйте качество и соединяйте экспертов в рекуррентные сети. CPU и GPU в Windows.">
 <meta property="og:url" content="https://ofed3569-dotcom.github.io/HREN-Studio/ru.html">
 <meta property="og:image" content="https://ofed3569-dotcom.github.io/HREN-Studio/builder.png">
 <meta property="og:image:width" content="1366">
@@ -32,17 +32,17 @@
 <main>
 <section class="hero">
 <div class="copy">
-<p class="label"><i></i> v0.3.0 &#160; / &#160; Public Alpha</p>
+<p class="label"><i></i> v0.4.0 &#160; / &#160; Public Alpha</p>
 <h1>Обучите экспертов.<br><em>Соедините их.</em></h1>
-<p class="intro">Обучайте независимые нейросети на отдельных текстовых и числовых наборах данных. Выбирайте архитектуру и размер моделей с учётом ресурсов компьютера. Связывайте именованные сигналы и текст в графе и отслеживайте изменение результата от такта к такту.</p>
-<div class="actions"><a class="button" href="https://github.com/ofed3569-dotcom/HREN-Studio/tree/main">Исходный код на GitHub<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 16 16 4M5 4h11v11"/></svg></a><a href="https://github.com/ofed3569-dotcom/HREN-Studio/releases/tag/v0.3.0">Скачать для Windows <span aria-hidden="true">↗</span></a></div>
+<p class="intro">Обучайте независимые нейросети на своих данных или формируйте обучающие примеры из текстов, веб-страниц, числовых сигналов, фотографий и кадров видео. Соединяйте экспертов в визуальном конструкторе и проверяйте результат на своём компьютере.</p>
+<div class="actions"><a class="button" href="https://github.com/ofed3569-dotcom/HREN-Studio/tree/main">Исходный код на GitHub<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 16 16 4M5 4h11v11"/></svg></a><a href="https://github.com/ofed3569-dotcom/HREN-Studio/releases/tag/v0.4.0">Скачать для Windows <span aria-hidden="true">↗</span></a></div>
 </div>
 <figure>
 <video aria-label="Демонстрация HREN Studio с обученными экспертами и выполнением графа." aria-describedby="steps" width="1366" height="768" controls playsinline preload="none" poster="builder.png">
 <source src="demo.mp4" type="video/mp4">
 <a href="demo.mp4">Демонстрация HREN</a>
 </video>
-<figcaption><a href="demo.mp4">Демонстрация HREN <span aria-hidden="true">↗</span></a> <span>Без звука. Монтаж реальных кадров работающей программы.</span></figcaption>
+<figcaption><a href="demo.mp4">Демонстрация HREN <span aria-hidden="true">↗</span></a> <span>Реальные кадры приложения версии 0.3.0.</span></figcaption>
 </figure>
 </section>
 <section id="demo">
@@ -50,11 +50,11 @@
 <ol id="steps"><li><span>01</span><h3>Обучите</h3><p>Выберите «Демо сети HREN». Четыре эксперта независимо обучаются по синтетическим таблицам для оценки тепловой нагрузки, бюджета энергии, охлаждения и итоговых показателей.</p></li>
 <li><span>02</span><h3>Соедините</h3><p>Соедините входы и выходы моделей по именам полей. Узел памяти переносит рассчитанные значения на следующий такт.</p></li>
 <li><span>03</span><h3>Проверьте</h3><p>Выполните граф в шесть тактов. Проследите передачу сигналов, итоговые значения risk и margin, затем сравните сохранённые варианты графа.</p></li></ol>
-<p class="system">Используйте CSV в UTF-8 для обучения классификаторов текста и сигналов, регрессии сигналов или генерации коротких ответов. Доступны полносвязные MLP и MLP с остаточными связями, от 1 до 32 скрытых слоёв шириной от 1 до 32 768 нейронов в каждом, tanh, ReLU и Leaky ReLU. Для остаточной сети нужны не менее двух скрытых слоёв одинаковой ширины. Предел модели — 33 554 432 параметра, также действуют ограничения ресурсов и файлов.</p>
-<p class="system">До обучения отображается оценка числа параметров, ОЗУ, размера модели и проекта, бюджета GPU. Используйте готовую конфигурацию, задайте ширины слоёв вручную или примените предложенную архитектуру, если она доступна. Большие массивы параметров и состояния оптимизатора хранятся в упакованном формате FP32 без потерь. Для графов с генераторами доступен предел от 1 до 64 токенов на эксперта.</p>
-<p class="system">В версии 0.3.0 на GTX 1050 Ti выполнена реальная эпоха SGD для эксперта с 8 404 993 параметрами. Максимальное расхождение весов с CPU составило 3,73 × 10⁻⁹. В шеститактовой демосети MAE по двум нормированным выходам на 24 отдельных примерах составила 0,02589. Текстовая цепочка дала 9/9 совпадений. Это результаты небольших синтетических опытов. <a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/docs/verification.md">Результаты испытаний ↗</a></p>
-<p class="system">Для работы нужны Windows 11 x64 и WebView2. Доступны режимы обучения CPU, Авто и GPU. GPU-режим работает на совместимых аппаратных адаптерах Direct3D 11, в том числе NVIDIA, AMD и Intel. В версии 0.3.0 GPU-обучение проверено на GTX 1050 Ti. <a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/docs/training.md">Обучение ↗</a></p>
+<p class="system">Обучение возможно по размеченным примерам и с автоматически формируемыми целями из локальных текстов, открытых веб-страниц, субтитров, числовых последовательностей, изображений и поддерживаемых видеофайлов. Проверяйте качество на отложенной выборке после каждой эпохи и добавляйте подтверждённые исправления в обучающие данные. Для изображений используются окрестности пикселей и пространственные цветовые признаки.</p>
+<p class="system">Выбирайте полносвязные сети или сети с остаточными связями, до 32 скрытых слоёв и 33 554 432 параметров с учётом ограничений ресурсов и файлов. Перед обучением Studio оценивает требования к ОЗУ и видеопамяти. Эксперты обмениваются именованными сигналами и текстом. Для всей сети доступна ограниченная оптимизация на CPU по заданным целевым значениям.</p>
+<p class="system">В версии 0.4.0 регрессионный эксперт с 4 096 скрытыми нейронами снизил MSE с 0,24950 до 0,00935 за 32 шага. При самообучении на числовой последовательности MSE на отложенной выборке снизилась с 0,89987 после первой эпохи до 0,00770. Это воспроизводимые небольшие синтетические опыты. <a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/docs/verification.md">Результаты испытаний ↗</a></p>
+<p class="system">Для работы нужны Windows 11 x64 и WebView2. Доступны режимы обучения CPU, Авто и GPU. GPU-режим использует совместимые аппаратные адаптеры Direct3D 11, в том числе NVIDIA, AMD и Intel. Новые режимы проверены на CPU и GTX 1050 Ti. <a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/docs/training.md">Обучение ↗</a></p>
 </section>
 </main>
-<footer><span>HREN Studio © 2026 <a href="mailto:me@olegfed.ru">me@olegfed.ru</a></span><a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/LICENSE">GPLv3</a><a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/COMMERCIAL.md">Коммерческая лицензия</a></footer>
+<footer><span>HREN Studio © 2026–2027 <a href="mailto:me@olegfed.ru">me@olegfed.ru</a></span><a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/LICENSE">GPLv3</a><a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/COMMERCIAL.md">Коммерческая лицензия</a></footer>
 </body></html>

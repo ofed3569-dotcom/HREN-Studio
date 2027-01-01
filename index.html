@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>HREN Studio · Visual AI builder for Windows</title>
-<meta name="description" content="Train independent text and numerical experts with configurable MLPs, hardware estimates and CPU/GPU training. Connect recurrent graphs locally on Windows.">
+<meta name="description" content="Train and validate independent experts on text, web pages, numerical sequences and visual data. Connect their outputs with recurrent graphs. CPU and GPU training on Windows.">
 <meta name="color-scheme" content="dark">
 <link rel="canonical" href="https://ofed3569-dotcom.github.io/HREN-Studio/">
 <link rel="alternate" hreflang="en" href="https://ofed3569-dotcom.github.io/HREN-Studio/">
@@ -14,7 +14,7 @@
 <meta property="og:site_name" content="HREN Studio">
 <meta property="og:locale" content="en_US">
 <meta property="og:title" content="HREN Studio · Visual AI builder for Windows">
-<meta property="og:description" content="Train independent text and numerical experts with configurable MLPs, hardware estimates and CPU/GPU training. Connect recurrent graphs locally on Windows.">
+<meta property="og:description" content="Train and validate independent experts on text, web pages, numerical sequences and visual data. Connect their outputs with recurrent graphs. CPU and GPU training on Windows.">
 <meta property="og:url" content="https://ofed3569-dotcom.github.io/HREN-Studio/">
 <meta property="og:image" content="https://ofed3569-dotcom.github.io/HREN-Studio/builder.png">
 <meta property="og:image:width" content="1366">
@@ -32,17 +32,17 @@
 <main>
 <section class="hero">
 <div class="copy">
-<p class="label"><i></i> v0.3.0 &#160; / &#160; Public Alpha</p>
+<p class="label"><i></i> v0.4.0 &#160; / &#160; Public Alpha</p>
 <h1>Train experts.<br><em>Connect them.</em></h1>
-<p class="intro">Train independent neural networks on separate text or numerical datasets. Choose the architecture and capacity for your hardware. Connect named signals and text in a visual graph and inspect how values change over several rounds on your PC.</p>
-<div class="actions"><a class="button" href="https://github.com/ofed3569-dotcom/HREN-Studio/tree/main">View source on GitHub<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 16 16 4M5 4h11v11"/></svg></a><a href="https://github.com/ofed3569-dotcom/HREN-Studio/releases/tag/v0.3.0">Download for Windows <span aria-hidden="true">↗</span></a></div>
+<p class="intro">Train independent neural networks on your own data or generate training examples from text, web pages, signals, photos and video frames. Connect the experts in a visual graph and evaluate the result on your PC.</p>
+<div class="actions"><a class="button" href="https://github.com/ofed3569-dotcom/HREN-Studio/tree/main">View source on GitHub<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 16 16 4M5 4h11v11"/></svg></a><a href="https://github.com/ofed3569-dotcom/HREN-Studio/releases/tag/v0.4.0">Download for Windows <span aria-hidden="true">↗</span></a></div>
 </div>
 <figure>
 <video aria-label="HREN Studio walkthrough showing trained experts and graph execution." aria-describedby="steps" width="1366" height="768" controls playsinline preload="none" poster="builder.png">
 <source src="demo.mp4" type="video/mp4">
 <a href="demo.mp4">HREN walkthrough</a>
 </video>
-<figcaption><a href="demo.mp4">HREN walkthrough <span aria-hidden="true">↗</span></a> <span>Silent walkthrough assembled from real application captures.</span></figcaption>
+<figcaption><a href="demo.mp4">HREN walkthrough <span aria-hidden="true">↗</span></a> <span>Real v0.3.0 application captures.</span></figcaption>
 </figure>
 </section>
 <section id="demo">
@@ -50,11 +50,11 @@
 <ol id="steps"><li><span>01</span><h3>Train</h3><p>Open HREN network demo. Four experts train independently on separate synthetic datasets for heat, energy budget, cooling and assessment.</p></li>
 <li><span>02</span><h3>Connect</h3><p>Connect experts by named input and output fields. A memory node carries values into the next round for recurrent feedback.</p></li>
 <li><span>03</span><h3>Inspect</h3><p>Run the demo graph through six rounds. Inspect risk, margin and the signals passed between experts, then compare saved graph variants.</p></li></ol>
-<p class="system">Use your own UTF-8 CSV to train text classifiers, signal classifiers, signal regression or short next-word generators. The training profile supports dense and residual MLPs, 1–32 hidden layers of 1–32,768 units each, and tanh, ReLU or Leaky ReLU. Residual MLPs require two or more equal-width hidden layers. Models are bounded to 33,554,432 parameters, with additional hardware and file limits.</p>
-<p class="system">The resource estimate shows the parameter count, training RAM, model and project file estimates and GPU memory budget before training. Choose a preset, enter your own layer widths or apply the suggested architecture if available. Larger parameter and optimizer arrays use lossless packed FP32 storage. Graphs containing reply experts also support a generated-token limit of 1–64 per expert.</p>
-<p class="system">In v0.3.0 a real SGD epoch updated an 8,404,993-parameter expert on a GTX 1050 Ti. The maximum absolute weight difference from CPU training was 3.73 × 10⁻⁹. The six-round numerical demo again achieved MAE 0.02589 across two normalized output fields on 24 separate inputs, and the learned text chain matched 9/9 test messages. These are small synthetic experiments. <a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/docs/verification.md">Test results ↗</a></p>
-<p class="system">Runs locally on Windows 11 x64 with WebView2. Choose CPU, Auto or GPU training. GPU training supports compatible Direct3D 11 hardware, including NVIDIA, AMD and Intel adapters, and has been verified on a GTX 1050 Ti in v0.3.0. <a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/docs/training.md">Training guide ↗</a></p>
+<p class="system">Train with labelled examples or generate self-supervised targets from local texts, public web pages, subtitles, numerical sequences, images and supported video files. Review held-out validation scores after each epoch and add confirmed corrections as training examples. Visual learning uses pixel neighbourhoods and spatial colour features.</p>
+<p class="system">Choose dense or residual MLPs with up to 32 hidden layers and 33,554,432 parameters, subject to resource and file limits. Studio estimates RAM and GPU memory requirements before training. Independently trained experts can exchange named signals and text, and a bounded CPU search can optimize the graph for supplied targets.</p>
+<p class="system">In v0.4.0 a 4,096-unit regression expert reached MSE 0.00935 from an initial 0.24950 after 32 updates. A self-supervised numerical sequence reached held-out MSE 0.00770 from 0.89987 after its first epoch. These are reproducible, small synthetic experiments. <a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/docs/verification.md">Test results ↗</a></p>
+<p class="system">Runs locally on Windows 11 x64 with WebView2. Select CPU, Auto or GPU training. The hardware Direct3D 11 compute path supports compatible NVIDIA, AMD and Intel adapters. The new training flows were verified on CPU and a GTX 1050 Ti. <a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/docs/training.md">Training guide ↗</a></p>
 </section>
 </main>
-<footer><span>HREN Studio © 2026 <a href="mailto:me@olegfed.ru">me@olegfed.ru</a></span><a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/LICENSE">GPLv3</a><a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/COMMERCIAL.md">Commercial licensing</a></footer>
+<footer><span>HREN Studio © 2026–2027 <a href="mailto:me@olegfed.ru">me@olegfed.ru</a></span><a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/LICENSE">GPLv3</a><a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/COMMERCIAL.md">Commercial licensing</a></footer>
 </body></html>
