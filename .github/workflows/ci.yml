@@ -65,6 +65,16 @@ jobs:
         run: |
           $dist = Join-Path $env:RUNNER_TEMP 'hren-release'
           ./scripts/package-windows.ps1 -OutputDirectory $dist -Preview
+      - name: Save synthetic preview evidence
+        if: always() && matrix.abi == 'gnu'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-gnu-preview
+          path: |
+            ${{ runner.temp }}/hren-preview-*/*.png
+            ${{ runner.temp }}/hren-preview-*/report.json
+          retention-days: 7
+          if-no-files-found: warn
       - name: Verify the GNU archives and inspect the MSI payload and installer actions
         if: matrix.abi == 'gnu'
         shell: pwsh

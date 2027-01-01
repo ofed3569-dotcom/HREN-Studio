@@ -120,7 +120,8 @@ try {
             Invoke-StudioCargo -Arguments @('build','--locked','--release')
         }
         if ((Get-FileHash -LiteralPath $exe).Hash -ne $expectedHash) { throw 'Default release binary changed after preview.' }
-        $previewDirectory = Join-Path ([IO.Path]::GetTempPath()) ('hren-preview-' + [guid]::NewGuid().ToString('N'))
+        $previewRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+        $previewDirectory = Join-Path $previewRoot ('hren-preview-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $previewDirectory | Out-Null
         $env:HREN_PREVIEW = $previewDirectory
         $env:HREN_VIEW = '1366x768x150'
@@ -134,10 +135,12 @@ try {
         $frames = @('home','builder','properties','experts','playground','active','settings','about','builder-ru',
             'experts-ru','wizard-ru','custom-ru','playground-ru','settings-ru','about-ru','home-ru',
             'variants','mixture','comparison','replies','gate-ru','checkpoints-ru','network-builder','network-experts','network-result','network-active','network-ru',
-            'network-evaluation','text-flow-builder','text-flow-result','text-flow-evaluation','signal-profile','reply-data')
+            'network-evaluation','text-flow-builder','text-flow-result','text-flow-evaluation','signal-profile','reply-data',
+            'self-learning-profile','self-learning-quality')
         if ($report.ok -ne $true -or $null -eq $report.issues -or @($report.issues).Count -ne 0 -or
             ($report.frames -join ',') -cne ($frames -join ',') -or
             $report.width -lt 900 -or $report.height -lt 500 -or [math]::Abs($report.scale - 1.5) -gt 0.02) {
+            Write-Output ($report | ConvertTo-Json -Depth 6 -Compress)
             throw 'In-process preview layout or workflow checks failed.'
         }
         foreach ($frame in $frames) {

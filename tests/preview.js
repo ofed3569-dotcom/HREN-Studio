@@ -125,7 +125,9 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
       check(vm.project.experts.at(-1).learning?.history?.at(-1)?.validation!=null,'Actual validation metrics '+kind);
     }
     go('builder');window.canvasTest.action('auto');check(vm.project.graph.nodes.length===5,'Connect scratch project');
-    const prediction=await vm.predict('Please send a receipt');check(prediction.result.active===16646,'Run scratch graph');
+    const prediction=await vm.predict('Please send a receipt');
+    const scratchParams=vm.project.experts.reduce((sum,e)=>sum+e.params,0);
+    check(scratchParams===131334&&prediction.result.active===scratchParams&&prediction.result.total===scratchParams,'Run scratch graph with ordered text features');
     go('experts');await act('duplicate-1');check(vm.project.experts.length===3,'Duplicate');
     await act('export-2');await act('import');check(vm.project.experts.length===4,'Import');
     await mutate('remove',{id:4});check(vm.project.experts.length===3,'Remove');
@@ -280,7 +282,20 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
     check(newSignal.kind==='signal'&&newSignal.architecture?.layers.join(',')==='512,256'&&newSignal.architecture.activation==='relu'&&newSignal.inputs?.length>0,'Train new numeric expert at selected architecture');
     await act('add');$('expertName').value='Response';await act('kind-reply');await act('next');
     check(dialog.textContent.includes('text,response'),'Reply CSV schema');
-    await frame('reply-data');closeModal();
+    dialog.querySelector('details').open=true;
+    check(dialog.querySelector('[data-action=csv-text]')&&dialog.querySelector('[data-action=loadUrl]'),'Self-learning sources');
+    await frame('reply-data');
+    await act('csv-text');
+    check(dialog.querySelector('.data-preview')&&dialog.textContent.includes('Sample.txt'),'Self-supervised corpus preview');
+    await act('next');await act('profile-fast');await readyEstimate('Self-supervised corpus');
+    check(vm.estimate.validationSamples>0&&vm.estimate.optimizerSteps>0,'Self-supervised training plan');
+    await frame('self-learning-profile');
+    await act('start');
+    const corpus=vm.project.experts.at(-1);
+    check(corpus.name==='Response'&&corpus.learning?.source==='self-text'&&Number.isFinite(corpus.learning.history.at(-1)?.validation?.loss),'Self-supervised training and validation');
+    await act('menu-'+corpus.id);
+    check(dialog.textContent.includes('Training quality')&&dialog.textContent.includes('Validation'),'Training quality shown');
+    await frame('self-learning-quality');closeModal();
     await act('device-auto');
     report.ok=true;
   }catch(e){report.error=e.message;report.at=String(e.stack).slice(0,500)}

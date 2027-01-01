@@ -169,6 +169,18 @@ pub fn launch() -> Result<()> {
             std::fs::read_dir(dir)?.all(|entry| entry.is_ok_and(|e| e.file_name() == "errors.log")),
             "Preview needs an empty directory"
         );
+        #[cfg(feature = "preview")]
+        {
+            let corpus = (0..12)
+                .map(|n| {
+                    format!(
+                        "topic{n} alpha beta gamma delta epsilon zeta eta {}\n",
+                        "local expert learns signals ".repeat(4)
+                    )
+                })
+                .collect::<String>();
+            std::fs::write(dir.join("Sample.txt"), corpus)?;
+        }
         dir.join("profile")
     } else if smoke {
         std::env::temp_dir().join(format!("hren-smoke-{}", std::process::id()))
