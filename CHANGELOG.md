@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0 · Public Alpha
+
+- Added versioned order-aware signed text features and a stable update policy for new independent training plans; legacy models retain their original encoding and checkpoint behaviour.
+- Added deterministic held-out validation, fixed-weight assessment, learning history, feature-based exposure checks and standalone expert test-set evaluation.
+- Added data sources for self-supervised text continuation, public web pages and captions, numerical sequences, local photographs, ordered frames and local video. Visual classification uses class-labelled image folders. Visual learning uses explicit pixel and spatial features.
+- Added confirmed feedback training, retaining other local examples, and bounded optimization of the executed graph against a shared target dataset.
+- Added workload-based training presets, seed and effective learning-rate reporting, data preview and actual quality metrics in English and Russian.
+- Added Windows native HTTPS, image and video ingestion with resource and access limits and extended engine, UI and integration tests.
+
 ## 0.3.0 · Public Alpha
 
 - Added user-selectable dense and residual multilayer experts with Tanh, ReLU and Leaky ReLU, custom layer widths and up to 32 hidden layers.
@@ -40,4 +49,4 @@
 - Added a per-user Windows installer with a local account identity, repair and removal.
 - Added ZIP and MSI verification, optional publisher signing and Windows renderer and installation tests in CI.
 
-Projects retain envelope format 1. Exported experts use network version 1 for legacy layouts or network version 2 for the new architecture specification. Earlier research workspaces and adapter files have a separate format.
+Projects retain envelope format 1 with optional learning history. Exported experts accept network versions 1 and 2, and use version 3 for the new encoding and stable update policy. Earlier research workspaces and adapter files have a separate format.

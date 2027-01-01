@@ -1,7 +1,7 @@
 
 # Roadmap
 
-The current alpha supports independent trainable text and signal experts with configurable dense and residual architectures, resource estimates and hardware-aware size suggestions. It includes typed graph composition, learned short-text chains, bounded recurrent feedback, classifier ensembles and dense mixtures. See [measurements and remaining checks](docs/verification.md).
+The current alpha supports independent text and signal experts, configurable architectures, self-supervised data preparation, verified feedback, validation and bounded graph-level goal optimization. Local media sources use explicit visual features and temporal pixel prediction. See [measurements and remaining checks](docs/verification.md).
 
 ## Release validation
 
@@ -13,7 +13,7 @@ The current alpha supports independent trainable text and signal experts with co
 
 1. Store independent weight snapshots for reproducible graph comparisons and export evaluation tables.
 2. Expand model and signal contracts so that externally trained compatible experts can join the same graph. Test any adapter-training path on its own supported CPU/GPU backend before claiming compatibility.
-3. Improve numerical dataset preparation and safe checkpoint retention.
-4. Evaluate recurrent graphs on larger independently prepared tasks and compare learned state updates and routing policies.
+3. Add a dedicated visual-embedding input contract and optional frozen image encoders, including investigation of Qwen4 visual encoder/projector checkpoints with a separately verified local runtime. Measure memory and feature agreement before supporting a specific checkpoint.
+4. Evaluate recurrent graphs on larger independently prepared tasks and compare learned state updates and routing policies. Extend validation checkpoint selection, vocabulary capacity and sequence architectures.
 
 No delivery dates or quality gains are assumed.

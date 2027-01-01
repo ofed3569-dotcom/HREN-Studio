@@ -6,23 +6,28 @@ The Rust package exposes a portable expert engine and a Windows desktop binary. 
 |---|---|
 | `src/network.rs` and `src/network/data.rs` | Independent experts, typed CSV/JSON datasets, feature maps, forward and backward passes, Adam and SGD |
 | `src/network/architecture.rs` | Validated dense and residual layer layouts, activation functions, parameter and storage estimates |
+| `src/network/encoding.rs` | Versioned ordered text features, recent context and feature fingerprints |
 | `src/network/packed.rs` | Bounded number-array and compact FP32 parameter serialization |
 | `src/network/device.rs` | Training device selection and actual usage reporting |
 | `src/network/gpu.rs` and `src/network/training.hlsl` | Direct3D 11 hardware buffers, shader dispatch, forward projections and parameter gradients |
 | `src/network/mixture.rs` | Dense gating, joint objective and gradients |
 | `src/replies.rs` | Small class-conditioned next-word generator for the help desk demo |
-| `src/studio/evaluation.rs` | Held-out graph evaluation for categories, numerical outputs and text |
+| `src/studio/evaluation.rs` | Independent expert and graph evaluation, objective metrics and exposure checks |
+| `src/studio/goal.rs` | Bounded optimization of the executed graph against a shared target dataset |
 | `src/studio/recovery.rs` | Session checkpoint discovery and selection |
 | `src/graph.rs` | Draft validation, legacy classifier execution and dispatch to the typed flow |
 | `src/graph/flow.rs` | Named numeric and text frames, graph planning, recurrent memory and traces |
 | `src/project/demos.rs` | Independently initialized expert plans and sample topologies |
 | `src/project.rs` | Versioned documents, validation, size checks and replacement saves |
+| `src/project/learning.rs` | Bounded training and validation exposure, persisted quality measurements |
 | `src/studio.rs` | Application entry point, concurrency and shutdown |
 | `src/studio/request.rs` | Command names and argument validation |
 | `src/studio/session.rs` | Current project, open, save, recent files and recovery |
 | `src/studio/experts.rs` | Changes to the expert list and import or export |
 | `src/studio/capacity.rs` | Architecture and dataset resource estimates, admission and size suggestions |
 | `src/studio/training.rs` | Training, progress, stop requests and checkpoints |
+| `src/studio/learning.rs` | Self-supervised targets, grouped splits, vocabulary and work-based profiles |
+| `src/studio/web.rs`, `visual.rs`, `video.rs` | Bounded local/HTTPS source readers, caption extraction, and visual or temporal feature preparation |
 | `src/system.rs` | Working set, available RAM and adapter descriptions |
 | `src/desktop.rs` | Windows shell, local origin, dialogs and off-thread request dispatch |
 | `src/compat.rs` | Optional trusted native inference worker, outside the editable flow |

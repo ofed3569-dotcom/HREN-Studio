@@ -1,5 +1,45 @@
 # Verification on Windows x64
 
+## Version 0.4.0
+
+Release-profile measurements on 2 January 2027 used the Windows 11 workstation with Ryzen 5 2600, 32 GB RAM and a GTX 1050 Ti (4 GiB, driver 572.42). The Rust 1.100.1 Windows GNU build passed 111 ordinary Rust tests and 33 interface view-model tests. Eight separately enabled hardware tests also passed. The new learning-source integration tests ran on both CPU and the physical GPU, including the video decoder. The original v0.2.0 saved project was reopened with its serialized model weights and predictions preserved.
+
+### Learning quality and data sources
+
+| Reproducible test | Observed result |
+|---|---|
+| Dense ReLU regression, width 4096, one synthetic row, seed 42 | Initial MSE 0.24950153. The legacy Adam step at 0.01 saturates the output and produces MSE 1.44000006 after one update. The stable rate 0.0003125 produces MSE 0.00934730 after 32 updates. |
+| Ordered word classifier, six training and two held-out examples, 40 epochs | Fixed-weight held-out cross-entropy 0.71356511 → 0.24350011, accuracy 0/2 → 2/2. |
+| Self-supervised numerical sequence, 13 training pairs, one boundary excluded, four trailing validation pairs, 60 epochs | Validation MSE 0.899874 after the first epoch and 0.007705 after the last, on CPU and GPU. |
+| Self-supervised synthetic text corpus, 12 disjoint windows, three held out | Next-token validation accuracy 1.0 and loss 0.00367803 after 12 epochs, on CPU and GPU. |
+| Shared goal on a numerical graph, 24 trial iterations | CPU objective MSE 0.74261960 → 0.09137636, with 22 accepted improvements. The result after GPU expert training was numerically equivalent. |
+| Local silent demonstration video decoded with Media Foundation | 28 sampled frames, 896 patch-training examples, three epochs. Fixed-weight monitored training loss 0.04401670 on CPU and 0.04401671 on GPU. |
+| Visual class folders and composed graph | Actual BMP decoding, independent image classification, then transfer of the class probability to a separately trained numerical expert. The graph matches the numeric expert's direct result with the same input. |
+| Public HTTPS import | A real request to `https://example.com/` generated a continuation sample from page text. |
+
+These are small, controlled fixtures. The wide-model test isolates a stability defect rather than comparing equal-length training runs. The video objective predicts local RGB values. The corpus test uses repetitive synthetic text and its accuracy describes teacher-forced next-token prediction, not general language understanding.
+
+### Physical training device
+
+The new ordered hybrid classifier and stable numerical Adam updates agreed on CPU and GPU with maximum absolute weight differences of 5.9604645 × 10⁻⁸ and 2.9802322 × 10⁻⁸, respectively. All other image, frame, text, caption and sequence learning service tests were repeated with explicit GPU selection.
+
+The existing 8,404,993-parameter numerical model was retested for one SGD epoch on two rows. CPU took 137.435 ms, GPU took 173.129 ms after 198.175 ms device setup, and the maximum absolute weight difference was 3.7252903 × 10⁻⁹. Actual buffers occupied 100,958,316 bytes. DXGI reported 75,046,912 bytes of current local segment usage. These timings do not establish a speed advantage across larger batches or other adapters.
+
+The four-expert numerical demo achieved MAE 0.02589270 on CPU and 0.02589268 on GPU for 24 root inputs; evaluation identifies one previously observed direct numerical projection. The text-chain demo matched all 9 held-out responses on both devices. The trained classifier mixture retained 22/24 correct, macro F1 0.916503. No additional GPU architecture was physically tested.
+
+To repeat the core and data-source tests:
+
+```powershell
+cargo test --locked --release -- --nocapture --test-threads=2
+cargo test --locked --release --lib hardware -- --ignored --nocapture --test-threads=1
+cargo test --locked --release --test workflow hardware -- --ignored --nocapture --test-threads=1
+$env:HREN_LEARNING_TEST_DEVICE='gpu'
+cargo test --locked --release --test learning_modes -- --nocapture --test-threads=1
+cargo test --locked --release --test learning_modes local_video_decodes_and_trains_actual_temporal_experts -- --ignored --nocapture --test-threads=1
+```
+
+The HTTPS fixture is separately ignored in routine CI because it requires authorized network access. The video decode test requires a locally available Media Foundation codec. Legacy-file verification uses a genuine older Studio project specified by `HREN_LEGACY_PROJECT`.
+
 ## Version 0.3.0
 
 The release-profile checks on 31 December 2026 used Windows 11 build 26300, an AMD Ryzen 5 2600, 32 GB RAM, and an NVIDIA GTX 1050 Ti with 4 GiB VRAM (driver 572.42). Rust 1.100.1 targets x86_64-pc-windows-gnu. GPU training uses the physical DirectCompute adapter. Inference uses the CPU.

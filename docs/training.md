@@ -1,6 +1,6 @@
 # Training independent experts
 
-Studio trains small supervised neural networks. The model family includes text and signal classifiers, bounded numerical regressors and learned short-response generators. Each expert owns its dataset, weights, architecture, random state and optimizer. Graphs connect the named numerical fields or text that experts produce. Training and prediction run locally. Graph inference uses the CPU.
+Studio trains independently configured neural networks on local data, including examples formed automatically from unlabelled sources. An expert owns its dataset, weights, architecture, random state and optimizer. The model family includes text and signal classifiers, bounded numerical regressors and learned short-response generators. Graphs connect the named numerical fields or text that experts produce. Training and prediction run locally. Graph inference and graph-level goal optimization use the CPU.
 
 ## Training device
 
@@ -79,29 +79,62 @@ billing,review invoice
 returns,request return
 ```
 
-The expert builds a vocabulary from the response words plus a reserved end token. For training, a pair with \(n\) response words provides \(n+1\) next-token examples, including the end token. The model reads hashed prompt words, the previous three output words and the output position. Greedy decoding stops at the end token or the configured generation cap. In Builder, **Reply tokens** sets the cap for each reply expert in the graph from 1 to 64 (default 64). The maximum vocabulary is 256 tokens including the end token. Continuing training requires words present in the existing vocabulary. Words are split on whitespace. The small model can learn mappings on suitable examples and can emit incorrect, incomplete or empty responses on new prompts.
+The expert builds a vocabulary from the response words plus a reserved end token. For training, a pair with \(n\) response words provides \(n+1\) next-token examples, including the end token. New models read ordered prompt features, up to 16 previous output words and the output position. Legacy models retain their three-word context and original encoding. Greedy decoding stops at the end token or the configured generation cap. In Builder, **Reply tokens** sets the cap for each reply expert in the graph from 1 to 64 (default 64). The maximum vocabulary is 256 tokens including the end token. Continuing training requires words present in the existing vocabulary. Words are split on whitespace. The small model can learn mappings on suitable examples and can emit incorrect, incomplete or empty responses on new prompts.
 
 All four dataset formats support CSV quoting. To build a typed network from these models, see [hierarchical and recurrent flows](hren-flow.md).
+
+## Self-supervised sources and feedback
+
+Select a compatible expert type in the Add Expert wizard. The data step offers the following sources.
+
+| Source | Expert | Automatically derived learning target |
+|---|---|---|
+| UTF-8 text file | Text generator | The continuation of a disjoint window of words, given its prefix |
+| Public HTTP(S) page or caption URL | Text generator | Continuations extracted from readable page text or an accessible subtitle track |
+| Local VTT or SRT subtitles | Text generator | Continuations from caption text, with timing and markup removed |
+| Unlabelled numerical CSV | Signal regression | The next observation, given the previous observation |
+| PNG, JPEG or BMP image folder | Signal regression | The centre RGB pixel, given eight surrounding RGB pixels |
+| Folder of ordered video frames | Signal regression | The centre RGB pixel in the following frame, given a previous 3×3 RGB patch |
+| Local MP4, MOV or AVI | Signal regression | The centre RGB pixel in a later decoded video frame, given the earlier RGB patch |
+| Images in class-named subfolders | Signal classifier | Class label from its folder, given 4×4 spatial RGB means |
+
+The text source uses windows of at most 24 words. A new corpus expert chooses its vocabulary from the training portion and maps rare or unseen target words to an explicit `<unk>` token when necessary. The estimate reports mapped targets. This is word-level continuation learning for a small domain vocabulary. It is not a general language model.
+
+The web reader fetches only a user-selected public text URL and, if present, an explicit caption track. It has a 2 MiB response limit, bounded redirects and timeouts, and accepts readable HTML, plain text, VTT and SRT. It requires no browser automation or Python. Video without accessible captions can be supplied as a local transcript, a local supported video file or a folder of extracted frames. Only use sources you have permission to process. A caption link and a video file are different inputs. The visual sources train numerical models on pixel neighbourhoods and spatial colour features. Semantic vision encoders and speech recognition require additional model modules.
+
+For numerical sequence learning, use plain column names and chronological rows in the normalised range from −1 to 1, for example:
+
+```csv
+temperature,load
+-0.2,0.1
+-0.1,0.15
+0.0,0.2
+0.1,0.25
+```
+
+For frame learning use ordered file names such as `0001.png`, `0002.png`. A local video can also be decoded with Windows Media Foundation, subject to the installed codec, a 512 MiB input allowance and bounded duration, frame count and resolution. It samples approximately one frame per second from the first 120 seconds. The program selects disjoint pairs, extracts deterministic patches and keeps the examples from a physical image or frame pair in the same validation group. The Windows image decoder checks image dimensions, file sizes and dataset bounds. The single-expert Playground can load an image to construct the matching numerical input.
+
+After testing an individual expert, use **Teach from feedback** to supply a confirmed expected class, response or numerical target. Studio adds or replaces that input in the attached training data, retains other examples and continues the expert with a short training plan. A correction that was part of the current validation set is removed from that set. The architecture, named fields and vocabulary of an existing model remain fixed.
+
+## Validation and independent testing
+
+Choose a validation percentage and a seed on the training profile. Studio groups feature-equivalent inputs, excludes known previously observed inputs from a new validation set, and retains at least one training example for every classifier class. Ordered numerical sequences reserve their trailing observations with an excluded boundary pair. Images and frame pairs keep their entire source group together. Very small or unsuitable datasets may yield fewer validation examples than requested, which the estimate reports. No validation row is used in gradient training.
+
+At the end of each committed epoch Studio measures fixed-weight training and validation objectives on deterministic subsets of up to 256 effective rows and a bounded parameter-row budget. The displayed row count is the actual measured sample count, including expanded reply tokens. The running minibatch loss is a different measurement. Classification reports accuracy and cross-entropy, numerical regression reports MSE, MAE and RMSE, and reply learning reports teacher-forced next-token accuracy. Expert history stores up to 512 measured epochs.
+
+Use **Evaluate a test set** in Playground for a separate graph or an individual expert. Test examples are never added to training. Project files retain bounded fingerprints of the inputs used for both training and validation, even after replacing the dataset or joint training. Imported and older models may have incomplete history. The evaluation reports that uncertainty and known overlaps. For a graph, a new full root input can still contain previously observed numerical projections for individual experts, which is reported separately. Use an untouched final test set for model comparisons.
 
 ## Feature types
 
 | Kind | Input size | Features |
 |---|---:|---|
-| Word | 256 | Counts of lowercase alphanumeric word tokens |
-| Char | 256 | Counts of character sequences of length 2–4 within words, including word boundaries |
-| Hybrid | 512 | Word and character features in separate, equally weighted channels |
+| Word | 2,048 | Ordered word and punctuation unigrams, bigrams and trigrams |
+| Char | 2,048 | Character sequences of length 2–5, including interword boundaries |
+| Hybrid | 4,096 | Word and character features in separate, equally weighted channels |
 | Signal / Signal classifier | 1–64 | Named normalized values |
-| Text generator | 512 | Prompt words and hashed autoregressive context |
+| Text generator | 4,096 | Ordered prompt features and position-aware recent token context |
 
-Tokenization uses Unicode alphanumeric characters and Unicode lowercase
-conversion. Character sequences therefore work with Cyrillic and Latin text.
-Feature indices are obtained using a deterministic hash of Unicode scalar
-values. Each channel's count vector is normalized to unit Euclidean norm when
-nonzero, and the two hybrid channels are scaled by 1/√2.
-The representation is compact, but different words or character sequences can
-map to the same index. Word features discard word order, while character
-features preserve only short sequences within a word. Inputs without
-alphanumeric characters produce a zero vector.
+New text experts use a versioned signed hashing scheme with 2,048 bins per channel. Unicode lowercase conversion and local word and character sequences preserve information about order, punctuation and boundaries. Hash collisions remain possible, so equivalent conflicting labelled inputs are rejected before training. Each nonzero channel is normalized by its Euclidean norm, with hybrid channels scaled by 1/√2. Models saved in the older format retain their 256-bin channels and original features and can continue their original checkpoints.
 
 Word features are a starting point for datasets where individual tokens carry
 class information. Character features can help when spelling or word endings vary.
@@ -121,8 +154,8 @@ The following table gives the original single-hidden-layer dense models with tan
 
 | Kind | Parameters (2 labels) | Parameters (64 labels) |
 |---|---:|---:|
-| Word / Char | 8,290 | 10,336 |
-| Hybrid | 16,482 | 18,528 |
+| Word / Char | 65,634 | 67,680 |
+| Hybrid | 131,170 | 133,216 |
 
 For tanh, the activation is \(\tanh(z)\). ReLU computes \(\max(0,z)\), and Leaky ReLU returns \(z\) for positive inputs and \(0.01z\) otherwise. At zero, the implemented derivative is zero for ReLU and 0.01 for Leaky ReLU. Weights start from a seeded uniform distribution using Xavier bounds for tanh and for the output layer, and fan-in scaled bounds for ReLU and Leaky ReLU hidden layers. Residual hidden transformations use an additional scale of \(1/\sqrt{L-1}\). Biases start at zero.
 
@@ -150,7 +183,7 @@ divided by the actual number of samples in the update. The final partial group
 of each epoch is included. Each Adam update uses bias-corrected first and second
 moments with \(\beta_1 = 0.9\), \(\beta_2 = 0.999\) and \(\epsilon = 10^{-8}\).
 
-Fast, Balanced and Quality use Adam with a batch size of 16, learning rate 0.01 and one minibatch per update. They run for 5, 12 and 32 epochs respectively. Quality increases the training budget. It does not guarantee better predictions. Custom exposes all supported settings. The following table suggests additional settings to try.
+Fast, Balanced and Quality use Adam with a batch size of 16, a requested learning rate of 0.01 and one minibatch per update. They target 32, 128 and 384 optimizer steps with parameter-row work budgets of 64 million, 512 million and 2 billion respectively. The effective epoch count is computed from the actual training rows and architecture, bounded between 1 and 1,000. Custom exposes the requested settings. All new models and explicitly started new training plans use a stable policy. Adam's effective rate is capped at \(0.01\min(1,128/W)/\sqrt{L}\), where \(W\) is the largest hidden width and \(L\) the number of hidden layers. The mean gradient norm is clipped at 5 on both devices, and the stable regression derivative uses the logit to avoid premature rounding to zero. The estimate displays the actual rate and number of updates. A wider network can require a smaller step. The best setting remains specific to the data and task.
 
 | Optimizer | Epochs | Batch | Learning rate | Accumulation |
 |---|---:|---:|---:|---:|
@@ -174,7 +207,7 @@ sequence. SGD has no momentum state. If an optimizer is changed to SGD and then
 back to Adam, Adam continues from the previously saved moments and update count.
 The model's stored kind, layer dimensions, activation, family, input fields and labels or vocabulary determine its architecture throughout continued training. The wizard shows **Fixed architecture** when training an existing expert. To choose another architecture, create a new expert. This leaves the existing weights unchanged.
 
-The model format preserves the earlier version 1 representation for a dense model with a single tanh hidden layer with width 32, 64, 128 or 256. Other architectures use version 2 with an explicit architecture specification. Parameter and optimizer arrays with up to 197,120 elements are JSON number arrays. Larger arrays are stored as lossless little-endian FP32 bytes encoded in a base64 string prefixed with `f32le:`. This is a compact representation. It adds no encryption. The conservative storage estimate allows 64 bytes per parameter for the three JSON arrays or 16 bytes per parameter for packed arrays, plus metadata and margins. Old version 1 model files load with their original weights and computation. Keep a separate original copy if you need to open a project with an older release.
+Old version 1 and 2 model files retain their original encoding, weights and checkpoint behaviour. New experts use model format 3, with explicit architecture, feature encoding and stable update policy. Explicitly starting a new training plan can enable the stable policy for an older expert while preserving its feature encoding and dimensions. Parameter and optimizer arrays with up to 197,120 elements are JSON number arrays. Larger arrays are lossless little-endian FP32 bytes encoded in a base64 string prefixed with `f32le:`. The conservative storage estimate allows 64 bytes per parameter for the three JSON arrays or 16 bytes per packed parameter, plus metadata. Keep a separate original copy if you need to open a project with an older release.
 
 ## Limits
 
@@ -221,13 +254,17 @@ Studio pools the attached examples of these experts. It counts an identical text
 
 The operation runs on a private candidate. Canceling a joint run discards its changes. Independent training keeps its separate stop-and-resume behavior, saving only completed epochs. A project stores one learned gate. A different group requires removal of saved variants that still depend on the old gate. The application rejects a mismatched gate. A later independent update may change the mixture's behavior even if the gate is unchanged.
 
+## Optimize a composed system against a goal
+
+Finish any paused expert training and select a valid, trained graph. Choose **Train graph goal** in Builder or Playground and select an example CSV with the graph's desired outputs. The data is used for optimization, so it must be separate from the final test set. Set the iteration budget, step and seed. Studio tests two deterministic parameter perturbations of one participating expert at a time, evaluates the actual graph on the supplied examples, and accepts a change only when its objective improves. The objective is MSE for numerical signals, negative log likelihood for classes, or normalized token edit distance for a generated response. The reported reward is the negative loss. The CPU work estimate and a maximum of 128 iterations bound the search. Stop retains accepted changes and discards an unfinished trial. Adam moments of a changed expert are reset. The graph optimizer does not use a simulator, define an action-space policy or implement general reinforcement learning.
+
 ## Measure a graph on new data
 
 See [flow evaluation](hren-flow.md#compare-systems-fairly) for numerical signal and text graphs. For the original classifier ensemble, use these steps.
 
 1. Save up to six graphs from **Builder → Variants**. Switch between them or undo a graph change without changing the model weights.
 2. Select **Current graph** in Playground. Open **Evaluate a test set**. Choose the [24 demo examples](../assets/helpdesk-test.csv) for the help desk labels, or open a separate UTF-8 CSV with `text,label`.
-3. Include all classes, no repeated messages, at most 1,000 examples and at most 4 MiB. Comparisons ignore letter case and normalize whitespace when checking for repeats and overlap with the training rows currently stored for the evaluated experts. This cannot exclude paraphrases, past datasets, or unseen training records from imported models.
+3. Include all classes, no repeated feature-equivalent messages, at most 1,000 examples and at most 4 MiB. Evaluation checks recorded training and validation input fingerprints; older or imported models can have incomplete exposure history. It cannot certify semantic independence of paraphrases or unrecorded data.
 4. Read accuracy and macro F1 for the graph and each saved variant with compatible labels. Expand an entry for class precision, recall, F1, support and a confusion matrix. Rows are true classes and columns are predicted classes. Zero denominators give zero. Ties use the first label in sorted order and are counted. The single-message result still shows tied winners together.
 
 Test data is read for that evaluation only. Keep an independent final set if you have used these results to select a configuration.

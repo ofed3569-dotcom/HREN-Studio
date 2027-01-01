@@ -78,9 +78,9 @@ The Node command checks syntax, desktop routes, the five graph templates, the vi
 Use a clean Git checkout on the Windows GNU host. Install Git, PowerShell 7, Node.js 24 and the Rust components listed above. The MSI build also uses the x64 .NET Framework 4.8 C# compiler, Windows Installer automation, MakeCab and Expand. The C# helper handles the installation identity. Neither the portable distribution nor the training engine uses it. Choose a new directory for both ZIPs, the MSI and the checksums.
 
 ```powershell
-./scripts/package-windows.ps1 -OutputDirectory ./dist/0.3.0 -Smoke -Preview
-./scripts/verify-release.ps1 -Directory ./dist/0.3.0
-Get-ChildItem ./dist/0.3.0 -Include *.zip,*.msi -File -Recurse | Get-FileHash -Algorithm SHA256
+./scripts/package-windows.ps1 -OutputDirectory ./dist/0.4.0 -Smoke -Preview
+./scripts/verify-release.ps1 -Directory ./dist/0.4.0
+Get-ChildItem ./dist/0.4.0 -Include *.zip,*.msi -File -Recurse | Get-FileHash -Algorithm SHA256
 ```
 
 The script runs the checks, exports the committed source tree and copies an explicit list of runtime files, instructions and notices into the Windows archive. It refuses to overwrite a previous output directory. Compare the digests with `SHA256SUMS.txt`. Inspect the archive contents, try the extracted program, and build the extracted sources separately. ZIP timestamps may differ between runs.
@@ -92,7 +92,7 @@ The verification script checks both ZIPs against the current commit. It also che
 Use a clean Windows profile and a package you built and verified yourself. This test installs the current-user application, checks key policy and certificate possession, starts the installed renderer, repairs it and checks for cleanup after removal. It refuses to overwrite an existing installation or log directory. Keep verbose logs private.
 
 ```powershell
-$msi = './dist/0.3.0/HREN-Studio-0.3.0-win64.msi'
+$msi = './dist/0.4.0/HREN-Studio-0.4.0-win64.msi'
 $digest = (Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash
 $logs = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 ./scripts/test-msi.ps1 -Path $msi -ExpectedSha256 $digest -LogDirectory $logs
