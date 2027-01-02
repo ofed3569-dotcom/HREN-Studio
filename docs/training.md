@@ -66,7 +66,7 @@ in:heat,in:budget,label
 0.7,-0.4,priority
 ```
 
-Signal field and signal-classifier class names are case-sensitive and sorted to form the input and output contracts. They may contain up to 64 UTF-8 bytes and must be unique within the input or output namespace. A name can be both an input and an output (for example the previous and next value of a state). The name `text` is reserved for the text channel. Up to 64 numerical inputs and 64 numerical outputs are supported. Continue training with the same input fields and compatible targets.
+Signal field and signal-classifier class names are case-sensitive and sorted to form the input and output contracts. They may contain up to 64 UTF-8 bytes and must be unique within the input or output namespace. A name can be both an input and an output (for example the previous and next value of a state). The name `text` is reserved for the text channel. Up to 192 numerical inputs and 192 numerical outputs are supported. Continue training with the same input fields and compatible targets.
 
 ### Learned short text responses
 
@@ -97,10 +97,13 @@ Select a compatible expert type in the Add Expert wizard. The data step offers t
 | Folder of ordered video frames | Signal regression | The centre RGB pixel in the following frame, given a previous 3×3 RGB patch |
 | Local MP4, MOV or AVI | Signal regression | The centre RGB pixel in a later decoded video frame, given the earlier RGB patch |
 | Images in class-named subfolders | Signal classifier | Class label from its folder, given 4×4 spatial RGB means |
+| [DeiT Tiny](vision.md) class folders | Signal classifier | Class label from its folder, given the normalized CLS of one image |
+| DeiT Tiny image folder | Signal regression | Clean CLS, given the CLS of the masked image |
+| DeiT Tiny frame folder or local video | Signal regression | Next sampled frame CLS, given the current frame CLS |
 
 The text source uses windows of at most 24 words. A new corpus expert chooses its vocabulary from the training portion and maps rare or unseen target words to an explicit `<unk>` token when necessary. The estimate reports mapped targets. This is word-level continuation learning for a small domain vocabulary. It is not a general language model.
 
-The web reader fetches only a user-selected public text URL and, if present, an explicit caption track. It has a 2 MiB response limit, bounded redirects and timeouts, and accepts readable HTML, plain text, VTT and SRT. It requires no browser automation or Python. Video without accessible captions can be supplied as a local transcript, a local supported video file or a folder of extracted frames. Only use sources you have permission to process. A caption link and a video file are different inputs. The visual sources train numerical models on pixel neighbourhoods and spatial colour features. Semantic vision encoders and speech recognition require additional model modules.
+The web reader fetches only a user-selected public text URL and, if present, an explicit caption track. It has a 2 MiB response limit, bounded redirects and timeouts, and accepts readable HTML, plain text, VTT and SRT. Video without accessible captions can be supplied as a local transcript, a local supported video file or a folder of extracted frames. Only use sources you have permission to process. The RGB modes work without model files. The [optional visual encoder](vision.md) has its own verified model download. It processes frames locally and skips audio.
 
 For numerical sequence learning, use plain column names and chronological rows in the normalised range from −1 to 1, for example:
 
@@ -221,7 +224,7 @@ Old version 1 and 2 model files retain their original encoding, weights and chec
 | Expert model file | 640 MiB |
 | Hidden layers and width | 1–32 layers, 1–32,768 units per layer, equal widths and at least two layers for residual |
 | Trainable parameters per model | 33,554,432 (32 Mi) |
-| Numerical fields | 64 inputs and 64 outputs |
+| Numerical fields | 192 inputs and 192 outputs |
 | Generator vocabulary | 256 tokens including EOS |
 | Words in a response | 1–64 in training, 1–64 generation cap (default 64) |
 | Expanded next-token samples | 20,000 |

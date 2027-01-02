@@ -1,33 +1,33 @@
-# HREN Studio v0.4.0 · Public Alpha
+# HREN Studio v0.5.0 · Public Alpha
 
-Build, train and connect AI experts on your own hardware.
-
-This release focuses on learning quality, additional data sources and interaction between trained experts.
+Train a visual expert from folders of photos, connect it to other experts and test the graph with a new image. This pre-release adds a local visual tokenizer for Windows x64.
 
 ## What's new
 
-- New order-aware text features, a width- and depth-aware stable optimizer policy, reproducible validation and fixed-weight quality measurements after training epochs.
-- Self-supervised targets generated from local text, public web pages and captions, numerical sequences, images, frame folders and supported local video files. Labelled image folders can train a numerical image classifier.
-- Confirmed feedback can become a new training example for an individual expert. Historical input fingerprints keep training and model-selection exposure visible when datasets change.
-- An individual expert or a compatible graph can be tested on a separate dataset. A bounded CPU search can optimize the real graph output against a user-supplied target dataset.
-- Independent expert training still supports CPU, GPU and Auto. Existing v1 and v2 network weights and encoding remain readable, while new experts use model version 3.
-- Improved the training wizard at high display scaling and excluded software-rendering fallback adapters from the GPU training mode.
+- **Four data sources.** Learn classes from named folders, restore the representation of a partially masked image or predict the next frame's features from ordered photos or local video.
+- **Visual tokens.** Export 196 patch vectors and the global class token as JSON. Each vector has 192 components. Experts share the normalized class token through named signals.
+- **Local control.** Import the verified DeiT Tiny checkpoint from disk or download it once from Hugging Face (22.9 MB). No images or videos are uploaded. The original RGB modes and demos still work without the checkpoint.
+- **Playground.** Load a photo for a trained expert or compatible graph. Inspect predictions and compare stages. Stop dataset preparation without losing the previous selection.
 
-The visual sources learn on local pixel neighbourhoods and spatial colour features. The included generator has a bounded word vocabulary. Dedicated semantic image encoders, speech recognition and general-purpose language-model training are separate model-development tasks.
+## First experiment
 
-## Try it
+Put photographs of two different objects in two named subfolders. In **Experts → Add Expert → Signal classifier**, expand **DeiT Tiny visual encoder** on the data step, install the weights and choose **Class folders**. Train on the parent folder. In Playground, try an image that you kept out of training. [Visual training guide in English and Russian](vision.md).
 
-Open the application and choose one of the offline demos, or add an expert and select a learning source. Review the training and validation split, actual optimizer step count and resource estimate. Train and inspect the quality history. Connect compatible experts in Builder and test the graph or optimize it against a different goal dataset. Use an untouched final test set for comparison.
+The frozen encoder runs on the CPU. The smaller experts support CPU, GPU and Auto. These models predict classes and numeric features. The tokenizer does not generate captions or images.
 
-- `HREN-Studio-0.4.0-win64.msi` for per-user installation.
-- `HREN-Studio-0.4.0-win64.zip` for portable installation.
-- `hren-studio-0.4.0-source.zip` for the corresponding source.
-- `SHA256SUMS.txt` to verify the downloads.
+The reference check compared all 37,824 output values against an independent double-precision implementation. Mean absolute error was 0.00000257. Tests covered CPU and GTX 1050 Ti expert training, 28 video frames, graph execution and project reopening. [Scope and measurements](verification.md#version-050).
 
-The Windows builds use Rust, Microsoft Edge WebView2 Runtime and Windows system components. A hardware Direct3D 11 adapter is optional for training. The installer remains unsigned by a trusted publisher certificate.
+## Downloads
 
-See [training](training.md), [architecture](architecture.md), [installation](installation.md), [verified measurements](verification.md) and [license inventory](licenses.md).
+- `HREN-Studio-0.5.0-win64.msi` installs for the current Windows user.
+- `HREN-Studio-0.5.0-win64.zip` runs from an extracted folder.
+- `hren-studio-0.5.0-source.zip` contains the corresponding source.
+- `SHA256SUMS.txt` lists the SHA-256 digest of each package.
 
-HREN Studio is available under [GPLv3](../LICENSE), with a separate [commercial licensing option](../COMMERCIAL.md) by agreement with the copyright holder. Contact `me@olegfed.ru`.
+Windows 11 x64 and Microsoft Edge WebView2 Runtime are required. The application and installer are unsigned. The per-user installation certificate identifies the installation. It is separate from publisher signing. Save a copy of older projects before editing them. Earlier versions cannot read 192-field models.
+
+[Installation](installation.md) · [Training](training.md) · [Architecture](architecture.md) · [Model and dependency licenses](licenses.md)
+
+HREN Studio is available under [GPLv3](../LICENSE) with a separate [commercial licensing option](../COMMERCIAL.md). Contact `me@olegfed.ru`.
 
 Copyright (c) 2026-2027 me@olegfed.ru

@@ -8,6 +8,7 @@ The Rust package exposes a portable expert engine and a Windows desktop binary. 
 | `src/network/architecture.rs` | Validated dense and residual layer layouts, activation functions, parameter and storage estimates |
 | `src/network/encoding.rs` | Versioned ordered text features, recent context and feature fingerprints |
 | `src/network/packed.rs` | Bounded number-array and compact FP32 parameter serialization |
+| `src/studio/vision.rs` and `src/studio/vision/` | Verified checkpoint installation, RGB preprocessing, frozen DeiT inference, patch export and [CLS signal contract](vision.md#token-format) |
 | `src/network/device.rs` | Training device selection and actual usage reporting |
 | `src/network/gpu.rs` and `src/network/training.hlsl` | Direct3D 11 hardware buffers, shader dispatch, forward projections and parameter gradients |
 | `src/network/mixture.rs` | Dense gating, joint objective and gradients |

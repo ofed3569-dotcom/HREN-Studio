@@ -1,5 +1,32 @@
 # Verification on Windows x64
 
+## Version 0.5.0
+
+### Visual encoder agreement
+
+A release build ran on a Ryzen 5 2600 with 32 GB RAM under Windows 11. One measured forward pass with resident weights took 126.72 ms on CPU, including preprocessing. A separate double-precision NumPy implementation read the same verified checkpoint, projected independent 16 × 16 RGB blocks and evaluated the full attention stack. It used the error function for GELU. Over 197 × 192 final activations, the mean absolute difference was 0.00000257 and the maximum was 0.00005138. The synthetic 248 × 248 RGB reference uses an identity resize, so it checks the crop, normalization, tensor layout and transformer. It does not measure agreement between different resampling libraries.
+
+### Expert training
+
+The following release-profile timings are individual measurements on the same host and a GTX 1050 Ti. The generated examples are small integration fixtures. The training column includes device setup and validation. Dataset preparation runs on CPU in both cases. Values are rounded to the nearest millisecond.
+
+| Source | Examples before splitting | CPU preparation | CPU training | GPU training |
+|---|---:|---:|---:|---:|
+| Class folders | 6 | 832 ms | 46 ms | 472 ms |
+| Masked images | 8 | 2,354 ms | 163 ms | 602 ms |
+| Ordered frame pairs | 4 | 1,169 ms | 59 ms | 570 ms |
+
+The tests use 32 epochs, Adam, learning rate 0.01, batch size 8, seed 42 and a 20% validation request. At these sizes the GPU setup cost dominates. With the bundled demo video, Media Foundation delivered 28 sampled frames and the encoder supplied 14 non-overlapping pairs. A three-epoch signal expert reported training loss 0.00155534 on both devices. These checks cover arithmetic and integration. They do not establish accuracy on real-world photos or performance on other GPUs.
+
+A two-expert graph passed the output of the restoration model to the classifier. Its scores matched direct composition before and after a save and reload. Tests also checked standalone expert import, JSON patch export, an invalid same-length replacement file and the pinned model download. The normal offline test suite uses no downloaded weights.
+
+To repeat the numerical spot checks and the end-to-end Windows tests, point `HREN_DEIT_MODEL` at the [verified checkpoint](vision.md). The tests are opt-in. The second command uses CPU unless `HREN_LEARNING_TEST_DEVICE` is set to `gpu`.
+
+```powershell
+cargo test --locked --release --lib real_checkpoint_reference -- --ignored --nocapture
+cargo test --locked --release --test learning_modes visual_tokenizer -- --ignored --nocapture --test-threads=1
+```
+
 ## Version 0.4.0
 
 Release-profile measurements on 2 January 2027 used the Windows 11 workstation with Ryzen 5 2600, 32 GB RAM and a GTX 1050 Ti (4 GiB, driver 572.42). The Rust 1.100.1 Windows GNU checks passed 112 ordinary Rust tests and 33 interface view-model tests. Eight separately enabled hardware tests also passed. The new learning-source integration tests ran on both CPU and the physical GPU, including the video decoder. The original v0.2.0 saved project was reopened with its serialized model weights and predictions preserved. The Windows regression tests include software and remote adapter detection, including the Microsoft Basic Render Driver with a missing software flag.

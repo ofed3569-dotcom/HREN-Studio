@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0 · Public Alpha
+
+- Added optional local DeiT Tiny inference in Rust, fixed-revision weight verification and JSON export of the class token and all 196 spatial tokens.
+- Added four visual training sources for class folders, masked images, ordered frames and sampled video. The existing RGB modes remain available offline without weights.
+- Increased the numeric input and regression output limits to 192 fields. Playground can load a photo for a compatible expert or graph, including an imported expert.
+- Added cancellable visual dataset preparation, numerical reference checks and CPU/GPU integration tests for training, graph composition and reopening saved projects.
+
 ## 0.4.0 · Public Alpha
 
 - Added versioned order-aware signed text features and a stable update policy for new independent training plans; legacy models retain their original encoding and checkpoint behaviour.

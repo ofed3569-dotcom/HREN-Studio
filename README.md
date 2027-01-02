@@ -9,7 +9,7 @@
 
 Train neural experts on separate datasets and choose each model's architecture and capacity for your hardware. Connect their text or named numerical outputs to other experts. Add a memory node to refine a result over several rounds. The included demos run offline on a CPU or a compatible GPU.
 
-**v0.4.0 · Public Alpha** · **[GPLv3](LICENSE) + [Commercial License](COMMERCIAL.md)**
+**v0.5.0 · Public Alpha** · **[GPLv3](LICENSE) + [Commercial License](COMMERCIAL.md)**
 
 ## First experiment
 
@@ -21,6 +21,8 @@ Train neural experts on separate datasets and choose each model's architecture a
 [Full walkthrough and datasets](docs/hren-flow.md) · [Numerical result](docs/media/network-result.png) · [Text result](docs/media/text-flow-result.png)
 
 ## Train your own experts
+
+**Start from a photo or a video.** The optional [DeiT Tiny visual tokenizer](docs/vision.md) computes 196 spatial tokens per image. Train a classifier from class folders, learn from masked photos or predict the next frame's features. Connect the resulting 192-component signals to other experts. Processing stays local after a one-time 22.9 MB download or file import. The encoder runs on the CPU. Expert training supports CPU and GPU.
 
 | Expert | Receives | Produces |
 |---|---|---|
@@ -45,12 +47,12 @@ Attach experts to the graph and connect output field names to matching inputs. E
 
 ## Quick start
 
-On Windows 11 x64, [download v0.4.0](https://github.com/ofed3569-dotcom/HREN-Studio/releases/tag/v0.4.0) and check the package SHA-256 digest using `SHA256SUMS.txt`.
+On Windows 11 x64, [download v0.5.0](https://github.com/ofed3569-dotcom/HREN-Studio/releases/tag/v0.5.0) and check the package SHA-256 digest using `SHA256SUMS.txt`.
 
-- **Installer** — run `HREN-Studio-0.4.0-win64.msi` and open HREN Studio from Start. Setup creates a local certificate for your Windows profile. [How the installation identity works](docs/installation.md).
-- **Portable** — extract `HREN-Studio-0.4.0-win64.zip`. Run `HREN-Studio.exe` alongside `WebView2Loader.dll`.
+- **Installer** — run `HREN-Studio-0.5.0-win64.msi` and open HREN Studio from Start. Setup creates a local certificate for your Windows profile. [How the installation identity works](docs/installation.md).
+- **Portable** — extract `HREN-Studio-0.5.0-win64.zip`. Run `HREN-Studio.exe` alongside `WebView2Loader.dll`.
 
-The installer and application are unsigned. The matching source archive is `hren-studio-0.4.0-source.zip`.
+The installer and application are unsigned. The matching source archive is `hren-studio-0.5.0-source.zip`.
 
 To build from source, install stable Rust, Clippy, rustfmt and the tools for your Windows target. In PowerShell 7 run the following command at the repository root.
 
