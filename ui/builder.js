@@ -192,6 +192,10 @@
       return `<div class="hb-inspect-hero"><div class="hb-prop-icon hb-kind-${glyph}">${icon(glyph)}</div><div><h3 title="${esc(name)}">${esc(name)}</h3><span>${esc(sub)}</span></div></div>`;
     }
     function propertyRow(name, value) { return `<div class="hb-detail"><span>${esc(name)}</span><strong>${esc(String(value))}</strong></div>`; }
+    function propertyFields(name, values, fallback='—') {
+      if(values.length<=12)return propertyRow(name,values.join(', ')||fallback);
+      return `<details class="hb-field-list"><summary>${esc(name)} · ${values.length}</summary><small>${esc(values.join(', '))}</small></details>`;
+    }
     function renderInspector() {
       const node = findNode(selected), edge = model.findEdge(edgeSelected);
       const heading = `<div class="hb-inspector-head"><strong>${t('Properties', 'Свойства')}</strong>${tool('inspector', 'close', 'Hide properties', 'Скрыть свойства')}</div>`;
@@ -217,9 +221,9 @@
         const expert = findExpert(node.expert);
         fields = `<label class="hb-field">${t('Expert model', 'Модель эксперта')}<select data-hb-field="expert">${!expert ? `<option value="" disabled selected>${t('Choose expert', 'Выберите эксперта')}</option>` : ''}${experts.map(e => `<option value="${e.id}" ${node.expert === e.id ? 'selected' : ''} ${!model.expertAvailable(e.id, node.id) ? 'disabled' : ''}>${esc(e.name)}</option>`).join('')}</select></label>`;
         if (expert) {
-          const inputs = isNumericExpert(expert) ? (expert.inputs || []).join(', ') : tr('Text', 'Текст');
-          const outputs = expert.kind === 'reply' ? tr('Generated text', 'Сгенерированный текст') : (expert.labels || []).join(', ');
-          fields += `<div class="hb-summary">${propertyRow(tr('Type', 'Тип'), api.kindName(expert.kind))}${propertyRow(tr('Architecture', 'Архитектура'), api.architectureDescription ? api.architectureDescription(expert) : (expert.architecture?.layers || [expert.width || 32]).join(' → '))}${propertyRow(tr('Parameters', 'Параметры'), Number(expert.params || 0).toLocaleString())}${propertyRow(tr('Input fields', 'Входные поля'), inputs)}${propertyRow(tr('Outputs', 'Выходные поля'), outputs)}${expert.kind === 'reply' ? propertyRow(tr('Vocabulary','Словарь'), (expert.labels || []).length) : ''}</div>`;
+          const inputs = isNumericExpert(expert) ? propertyFields(tr('Input fields', 'Входные поля'),expert.inputs||[]) : propertyRow(tr('Input fields', 'Входные поля'),tr('Text', 'Текст'));
+          const outputs = expert.kind === 'reply' ? propertyRow(tr('Outputs', 'Выходные поля'),tr('Generated text', 'Сгенерированный текст')) : propertyFields(tr('Outputs', 'Выходные поля'),expert.labels||[]);
+          fields += `<div class="hb-summary">${propertyRow(tr('Type', 'Тип'), api.kindName(expert.kind))}${propertyRow(tr('Architecture', 'Архитектура'), api.architectureDescription ? api.architectureDescription(expert) : (expert.architecture?.layers || [expert.width || 32]).join(' → '))}${propertyRow(tr('Parameters', 'Параметры'), Number(expert.params || 0).toLocaleString())}${inputs}${outputs}${expert.kind === 'reply' ? propertyRow(tr('Vocabulary','Словарь'), (expert.labels || []).length) : ''}</div>`;
         }
       } else if (node.kind === 'router') {
         fields = `<label class="hb-field">${t('Keyword', 'Ключевое слово')}<input data-hb-field="keyword" value="${esc(node.keyword || '')}" placeholder="${t('Enter keyword', 'Введите слово')}"/></label><p class="hb-field-note">${t('Matches a substring without regard to case.', 'Ищет подстроку без учёта регистра.')}</p><div class="hb-branches"><div><i></i>${t('Keyword found', 'Есть совпадение')}</div><div><i></i>${t('Otherwise', 'Иначе')}</div></div>`;
@@ -241,11 +245,11 @@
         if (node.mode === 'mixture' && !mixture?.trained) {
           fields += `<p class="hb-mixture-warning">${t('No trained mixture matches this graph.', 'Для этого графа нет подходящей обученной смеси.')}</p>`;
         }
-        if (model.flow) fields += `<div class="hb-summary">${propertyRow(tr('Output channels', 'Выходные каналы'), model.fieldsAt(node.id).join(', ') || '—')}</div>`;
+        if (model.flow) fields += `<div class="hb-summary">${propertyFields(tr('Output channels', 'Выходные каналы'), model.fieldsAt(node.id))}</div>`;
       } else if (node.kind === 'input' && model.flow) {
-        fields = `<div class="hb-summary">${propertyRow(tr('Named inputs','Именованные входы'), model.inputFields().join(', ') || '—')}</div>`;
+        fields = `<div class="hb-summary">${propertyFields(tr('Named inputs','Именованные входы'), model.inputFields())}</div>`;
       } else if (node.kind === 'memory' || (node.kind === 'output' && model.flow)) {
-        fields = `<div class="hb-summary">${propertyRow(tr('Numerical channels','Числовые каналы'), model.fieldsAt(node.id).join(', ') || '—')}${node.kind === 'memory' ? propertyRow(tr('Delay','Задержка'), tr('1 round','1 раунд')) : ''}</div>`;
+        fields = `<div class="hb-summary">${propertyFields(tr('Numerical channels','Числовые каналы'), model.fieldsAt(node.id))}${node.kind === 'memory' ? propertyRow(tr('Delay','Задержка'), tr('1 round','1 раунд')) : ''}</div>`;
       }
       if(node.kind==='output'&&typeof api.trainGoal==='function')
         fields+=`<button type="button" class="ghost" data-hb-action="train-goal">${t('Train toward a goal','Обучить по цели')}</button>`;

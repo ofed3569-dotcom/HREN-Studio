@@ -3,7 +3,7 @@
 
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {StudioViewModel, expertDraft, feedbackDraft, preset, parseNamedQuery, expertArchitecture, validateArchitecture, parseLayerWidths, capacityFor, capacityLayers, ARCHITECTURE_CAPACITIES, trainingPosition} from '../ui/view-model.mjs';
+import {StudioViewModel, expertDraft, feedbackDraft, preset, parseNamedQuery, expertArchitecture, validateArchitecture, parseLayerWidths, capacityFor, capacityLayers, ARCHITECTURE_CAPACITIES, trainingPosition, VISION_FIELDS, hasVisionFields} from '../ui/view-model.mjs';
 import {createDesktopApi} from '../ui/desktop-api.mjs';
 import {createViews} from '../ui/views.mjs';
 import {errorMessage} from '../ui/messages.mjs';
@@ -764,4 +764,170 @@ test('visual folders, image input and graph goal use real backend commands',asyn
   assert.deepEqual(calls.at(-1)[1].config,config);
   assert.equal(trained.training.loss,.2);
   assert(vm.dirty);
+});
+
+const visualExpert={...signalExpert,id:7,name:'Visual',inputs:VISION_FIELDS.slice().reverse(),labels:VISION_FIELDS.slice(),learning:{source:'csv'}};
+const visualValues=Object.fromEntries(VISION_FIELDS.map((name,i)=>[name,i/2048]));
+const visualData={name:'images',rows:8,files:4,tokensPerImage:196,dimensions:192,preview:[]};
+const imageData={name:'photo.png',text:JSON.stringify(visualValues),tokensPerImage:196,dimensions:192,elapsedMs:387};
+function visionProject(visionReady=true){
+  return {visionReady,recent:[],project:{name:'Vision',experts:[signalExpert,visualExpert],exampleInput:JSON.stringify({load:.2,ambient:.4,extra:.5,text:'Inspect this image'}),
+    graph:{rounds:1,nodes:[{id:1,kind:'input'},{id:2,kind:'expert',expert:1},{id:3,kind:'expert',expert:7},{id:4,kind:'output'}],
+      edges:[{from:1,to:2},{from:1,to:3},{from:2,to:4},{from:3,to:4}]}}};
+}
+
+test('DeiT sources require installed weights and use the exact dataset protocol',async()=>{
+  const calls=[];
+  let install=null;
+  const vm=new StudioViewModel((cmd,args)=>{
+    calls.push([cmd,args]);
+    if(cmd==='installVision')return install;
+    if(cmd==='loadImages'||cmd==='loadVideo')return visualData;
+    return visionProject(false);
+  },undefined,'cpu',graphTools);
+  await vm.initialize();
+  const draft=expertDraft();
+  draft.kind='signal';
+  await assert.rejects(vm.loadImages(draft,'deit-images',55),/vision_unavailable/);
+  await assert.rejects(vm.exportVisionTokens(),/vision_unavailable/);
+  assert.equal(calls.length,1);
+  assert.equal(await vm.installVision(false),null);
+  assert.deepEqual(calls.at(-1),['installVision',{download:false}]);
+  assert.equal(vm.state.visionReady,false);
+  install={ready:true};
+  assert.deepEqual(await vm.installVision(true),install);
+  assert.deepEqual(calls.at(-1),['installVision',{download:true}]);
+  assert.equal(vm.state.visionReady,true);
+  for(const source of ['deit-images','deit-frames']){
+    assert(await vm.loadImages(draft,source,55));
+    assert.deepEqual(calls.at(-1),['loadImages',{kind:'signal',source,seed:55}]);
+    assert.equal(draft.source,source);
+    assert.equal(draft.seed,55);
+    assert.equal(draft.csv.tokensPerImage,196);
+    assert.equal(draft.csv.dimensions,192);
+  }
+  assert(await vm.loadVideo(draft,56,'deit-video'));
+  assert.deepEqual(calls.at(-1),['loadVideo',{kind:'signal',source:'deit-video',seed:56}]);
+  assert.equal(draft.source,'deit-video');
+  draft.kind='signal-classifier';
+  assert(await vm.loadImages(draft,'deit-classes'));
+  assert.deepEqual(calls.at(-1),['loadImages',{kind:'signal-classifier',source:'deit-classes',seed:56}]);
+  await vm.load('open',{});
+  assert.equal(vm.state.visionReady,false);
+});
+
+test('cancelling visual data preparation bypasses the session lock and preserves the selected dataset',async()=>{
+  const job=deferred(),calls=[];
+  const vm=new StudioViewModel((cmd,args)=>{
+    calls.push([cmd,args]);
+    if(cmd==='loadVideo')return job.promise;
+    if(cmd==='stop')return {};
+    if(cmd==='loadImages')return visualData;
+    return visionProject();
+  },undefined,'auto',graphTools);
+  await vm.initialize();
+  const draft=expertDraft();
+  draft.kind='signal';
+  await vm.loadImages(draft,'deit-images',41);
+  const old=structuredClone(draft);
+  const preparation=vm.loadVideo(draft,42,'deit-video');
+  await assert.rejects(vm.installVision(false),/busy/);
+  assert(await vm.stopTraining());
+  assert.equal(await vm.stopTraining(),false);
+  assert.deepEqual(calls.at(-1),['stop',undefined]);
+  job.resolve(null);
+  assert.equal(await preparation,false);
+  assert.deepEqual(draft,old);
+  assert.equal(await vm.stopTraining(),false);
+  assert(await vm.loadImages(draft,'deit-frames',43));
+});
+
+test('imported DeiT experts and direct graph input accept image embeddings without losing other channels',async()=>{
+  const calls=[];
+  const vm=new StudioViewModel((cmd,args)=>{
+    calls.push([cmd,args]);
+    if(cmd==='imageInput')return imageData;
+    if(cmd==='exportVisionTokens')return {tokensPerImage:196,dimensions:192};
+    return visionProject();
+  },undefined,'auto',graphTools);
+  await vm.load('open',{});
+  assert(hasVisionFields(visualExpert.inputs));
+  assert(!hasVisionFields([...VISION_FIELDS.slice(1),'deit_192']));
+  assert(!hasVisionFields([...VISION_FIELDS.slice(1),VISION_FIELDS[1]]));
+  assert.equal(vm.visionExpert()?.id,7);
+  assert.equal(vm.inputExample().includes('deit_000'),false);
+  assert.deepEqual(await vm.chooseImage(),imageData);
+  assert.deepEqual(calls.at(-1),['imageInput',{id:7}]);
+  assert.deepEqual(vm.namedQuery(),{load:.2,ambient:.4,extra:.5,text:'Inspect this image',...visualValues});
+  assert.equal(vm.visionInput.elapsedMs,387);
+  vm.selectSystem('7');
+  vm.setQuery('Plain text');
+  assert(await vm.chooseImage());
+  assert.deepEqual(vm.namedQuery(),{text:'Plain text',...visualValues});
+  vm.setQuery('{"duplicate":1,"duplicate":2}');
+  await assert.rejects(vm.chooseImage(),/vision_input/);
+  assert.equal(vm.text,'{"duplicate":1,"duplicate":2}');
+  assert.deepEqual(await vm.exportVisionTokens(),{tokensPerImage:196,dimensions:192});
+  assert.deepEqual(calls.at(-1),['exportVisionTokens',{}]);
+  vm.selectSystem('graph');
+  const graph=structuredClone(vm.project.graph);
+  graph.edges=graph.edges.filter(e=>!(e.from===1&&e.to===3));
+  graph.edges.push({from:2,to:3});
+  vm.setGraph(graph);
+  assert.equal(vm.visionExpert(),null);
+});
+
+test('cancelled or stale DeiT image results leave the current input intact',async()=>{
+  let response=null;
+  const vm=new StudioViewModel(cmd=>cmd==='imageInput'?response:visionProject(),undefined,'auto',graphTools);
+  await vm.load('open',{});
+  const before=vm.text;
+  assert.equal(await vm.chooseImage(),null);
+  assert.equal(vm.text,before);
+  const job=deferred();
+  response=job.promise;
+  const choosing=vm.chooseImage();
+  vm.setQuery('{"load":0.91}');
+  job.resolve(imageData);
+  assert.equal(await choosing,null);
+  assert.equal(vm.text,'{"load":0.91}');
+  assert.equal(vm.visionInput,null);
+  response={...imageData,text:'{"deit_000":0.01}'};
+  await assert.rejects(vm.chooseImage(),/vision_compute/);
+  assert.equal(vm.text,'{"load":0.91}');
+});
+
+test('Playground exposes installation, token export and compact visual inputs and results in both languages',async()=>{
+  const makeViews=locale=>createViews({
+    t:(en,ru)=>locale==='ru'?ru:en,esc:String,icon:()=>'',
+    button:(id,label,_icon,_cls,attrs='')=>`<button data-action="${id}" ${attrs}>${label}</button>`,
+    mini:()=>'',opt:(v,label)=>`<option value="${v}">${label}</option>`,field:(label,body)=>`<label>${label}${body}</label>`,
+    num:String,bytes:String,pct:value=>String(value),kindName:String
+  });
+  const vm=new StudioViewModel(cmd=>cmd==='imageInput'?imageData:visionProject(false),undefined,'auto',graphTools);
+  await vm.load('open',{});
+  const en=makeViews('en'),ru=makeViews('ru');
+  const missing=en.playground(vm);
+  assert.match(missing,/Download 22\.9 MB from Hugging Face/);
+  assert.match(missing,/Apache-2\.0/);
+  assert.match(missing,/data-action="imageInput" disabled/);
+  assert.match(missing,/data-action="exportVisionTokens" disabled/);
+  assert.match(missing,/<details id="visualFeatures"><summary>CLS input details · 192/);
+  assert.match(missing,/data-named-input="deit_000" value=""/);
+  assert.match(missing,/data-named-input="load" value="0.2"/);
+  assert.match(ru.playground(vm),/Скачать 22,9 МБ с Hugging Face/);
+  vm.state.visionReady=true;
+  await vm.chooseImage();
+  const ready=en.playground(vm);
+  assert.match(ready,/photo\.png · 196 × 192 · 387 ms/);
+  assert.doesNotMatch(ready,/data-action="imageInput" disabled/);
+  assert.doesNotMatch(ready,/data-action="exportVisionTokens" disabled/);
+  vm.output={target:'graph',result:{rounds:1,values:{...visualValues,heat:.75},trace:[],active:10,total:12,elapsed_ms:2},rss:20};
+  const results=en.resultPanel(vm);
+  assert.match(results,/<details><summary>CLS embedding · 192 dimensions/);
+  assert.match(results,/heat.*?CLS embedding/s);
+  for(const code of ['vision_unavailable','vision_weights','vision_download','vision_install','vision_export','vision_compute']){
+    assert.notEqual(errorMessage(code,(en,ru)=>en),errorMessage('runtime',(en,ru)=>en));
+    assert.notEqual(errorMessage(code,(en,ru)=>ru),errorMessage('runtime',(en,ru)=>ru));
+  }
 });

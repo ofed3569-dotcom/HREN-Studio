@@ -1,7 +1,7 @@
 // Copyright (c) 2026 me@olegfed.ru
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-HREN-Commercial
 
-import {expertArchitecture, validateArchitecture} from './view-model.mjs';
+import {expertArchitecture, validateArchitecture, hasVisionFields, isVisionField, isImageSource, isVisionSource} from './view-model.mjs';
 import {errorMessage} from './messages.mjs';
 
 // Renderers are pure functions. The window adapter binds actions and owns focus.
@@ -124,7 +124,7 @@ export function createViews({t, icon, button, mini, opt, field, num, bytes, pct,
       <p>RAM · ${bytes(hw.ram)}<br>${(hw.gpus||[]).map(g=>esc(g.name)+' · '+bytes(g.bytes)).join('<br>')||t('No graphics adapter reported','Сведения о графическом адаптере отсутствуют')}</p>
       ${worker.ready?`<div class="row wrap"><span>${t('Local text worker','Локальная генерация')}</span>${worker.cuda?`<label class="row"><input type="checkbox" id="cuda" ${cuda?'checked':''}>CUDA</label>`:'CPU'}${button('release',t('Unload models','Выгрузить модели'),'','',worker.loaded?'':'disabled')}</div>`:''}
       <div class="row">${button('logs',t('View session log','Открыть журнал сеанса'),'clock')}</div></div></details>
-      <div class="row wrap about-row">${button('about',t('About HREN Studio','О HREN Studio'),'','ghost')}<small>0.4.0 · Public Alpha</small></div></section>`;
+      <div class="row wrap about-row">${button('about',t('About HREN Studio','О HREN Studio'),'','ghost')}<small>0.5.0 · Public Alpha</small></div></section>`;
   }
   function scores(labels,values){
     const top=Math.max(...values);
@@ -146,7 +146,7 @@ export function createViews({t, icon, button, mini, opt, field, num, bytes, pct,
         <div class="metrics">${signal?`<span>MAE <b>${metric(system.mae)}</b></span><span>RMSE <b>${metric(system.rmse)}</b></span>`:
           `<span>${t('Exact match','Точное совпадение')} <b>${pct(system.accuracy)}</b></span><span>${num(system.correct)} / ${num(system.total)}</span>`}
           <span>${num(system.total)} ${t('examples','примеров')}</span><span>${Number(system.elapsed_ms).toFixed(1)} ${t('ms','мс')}</span></div>
-        ${signal&&system.fields?.length?`<div class="scrollTable"><table><thead><tr><th>${t('Output field','Выходное поле')}</th><th>MAE</th><th>RMSE</th></tr></thead><tbody>${system.fields.map((field,i)=>`<tr><th scope="row">${esc(labels?.[i]||field.name||String(i+1))}</th><td>${metric(field.mae)}</td><td>${metric(field.rmse)}</td></tr>`).join('')}</tbody></table></div>`:''}</div>`).join('')}
+        ${signal&&system.fields?.length?`<details ${system.fields.length<=12?'open':''}><summary>${t('Metrics by output field','Метрики по выходным полям')} · ${num(system.fields.length)}</summary><div class="scrollTable"><table><thead><tr><th>${t('Output field','Выходное поле')}</th><th>MAE</th><th>RMSE</th></tr></thead><tbody>${system.fields.map((field,i)=>`<tr><th scope="row">${esc(labels?.[i]||field.name||String(i+1))}</th><td>${metric(field.mae)}</td><td>${metric(field.rmse)}</td></tr>`).join('')}</tbody></table></div></details>`:''}</div>`).join('')}
       ${unknown?`<p>${t('Training history is incomplete for some experts. Test independence cannot be guaranteed.','История обучения части экспертов неполна. Независимость тестовых данных не гарантируется.')}</p>`:''}
       ${skipped?`<small class="break">${t('Incompatible variants skipped','Несовместимые варианты пропущены')} · ${num(skipped)}${skippedNames?.length?' · '+esc(skippedNames.join(', ')):''}</small>`:''}`;
   }
@@ -187,7 +187,11 @@ export function createViews({t, icon, button, mini, opt, field, num, bytes, pct,
       'self-vtt':t('VTT captions','Субтитры VTT'),'self-srt':t('SRT captions','Субтитры SRT'),
       'self-url':t('Web text / captions','Веб-текст / субтитры'),
       'self-images':t('Image patches','Фрагменты изображений'),
-      'self-frames':t('Frame pairs','Пары кадров'),'self-video':t('Decoded video frames','Декодированные кадры видео'),'image-classes':t('Image classes','Классы изображений')};
+      'self-frames':t('Frame pairs','Пары кадров'),'self-video':t('Decoded video frames','Декодированные кадры видео'),'image-classes':t('Image classes','Классы изображений'),
+      'deit-classes':t('DeiT · Image classes','DeiT · Классы изображений'),
+      'deit-images':t('DeiT · Image reconstruction target','DeiT · Восстановление признаков'),
+      'deit-frames':t('DeiT · Frame pairs','DeiT · Пары кадров'),
+      'deit-video':t('DeiT · Decoded video frames','DeiT · Декодированные кадры видео')};
     return `<div class="group stack learning-history"><strong>${t('Training quality','Качество обучения')}</strong>
       <small>${sources[learning.source]||t('Stored training data','Сохранённые данные')}${Number.isFinite(learning.validationSamples)?' · '+num(learning.validationSamples)+' '+t('validation examples','примеров валидации'):''}${Number.isFinite(learning.seed)?' · '+t('Seed','Начальное число')+' '+String(learning.seed):''}</small>
       ${latest?`<small>${t('Epoch','Эпоха')} ${num(latest.epoch)}</small>
@@ -200,7 +204,15 @@ export function createViews({t, icon, button, mini, opt, field, num, bytes, pct,
   }
   function channelValues(values){
     const records=Object.entries(values||{});
-    return records.length?`<div class="signal-values">${records.map(([name,value])=>`<div><span class="break">${esc(name)}</span><strong>${esc(numeric(value))}</strong></div>`).join('')}</div>`:'';
+    if(!records.length)return '';
+    const render=entries=>`<div class="signal-values">${entries.map(([name,value])=>`<div><span class="break">${esc(name)}</span><strong>${esc(numeric(value))}</strong></div>`).join('')}</div>`;
+    const visual=records.filter(([name])=>isVisionField(name));
+    if(hasVisionFields(visual.map(([name])=>name))){
+      const other=records.filter(([name])=>!isVisionField(name));
+      return (other.length?channelValues(Object.fromEntries(other)):'')+
+        `<details><summary>${t('CLS embedding · 192 dimensions','Вектор CLS · 192 компоненты')}</summary>${render(visual)}</details>`;
+    }
+    return records.length<=12?render(records):`<details><summary>${t('Numerical values','Числовые значения')} · ${num(records.length)}</summary>${render(records)}</details>`;
   }
   function circuitMetrics(result,rss){
     return `<div class="metrics"><span><b>${Number(result.elapsed_ms).toFixed(3)} ${t('ms','мс')}</b></span><span title="${t('Rust process working set, excluding the renderer','Рабочий набор Rust-процесса без окна WebView2')}">RAM <b>${bytes(rss)}</b></span><span title="${t('Active / total parameters in the selected system','Активные параметры / все параметры выбранной системы')}">${t('Active params','Активных параметров')} <b>${num(result.active)} / ${num(result.total)}</b></span></div>`;
@@ -258,19 +270,44 @@ export function createViews({t, icon, button, mini, opt, field, num, bytes, pct,
       ${circuitMetrics(r,rss)}
       <details class="group"><summary>${t('Individual probabilities','Вероятности по экспертам')}</summary><div class="stack">${expertSteps.map(s=>distribution(s,s.raw)).join('')}</div></details>${feedback}`;
   }
-  function namedInputs(model,fields,example){
+  function visionControls(model){
+    const ready=model.state?.visionReady===true;
+    const actions=`<small class="break">timm/deit_tiny_patch16_224.fb_in1k · ${t('Apache-2.0 license','лицензия Apache-2.0')}</small>
+      <div class="row wrap">${button('installVision-download',t('Download 22.9 MB from Hugging Face','Скачать 22,9 МБ с Hugging Face'),'down','ghost')}${button('installVision-local',t('Choose model.safetensors','Выбрать model.safetensors'),'open','ghost')}</div>`;
+    return `<div class="stack"><small class="${ready?'good':''}">${ready?t('Weights installed','Веса установлены'):t('Install the weights to use this encoder.','Для работы энкодера установите веса.')}</small>
+      ${ready?`<details><summary>${t('Replace weights','Заменить веса')}</summary>${actions}</details>`:actions}</div>`;
+  }
+  function visionStatus(model){
+    const data=model.visionInput;
+    if(data){
+      const measures=[data.name];
+      if(Number.isFinite(data.tokensPerImage)&&Number.isFinite(data.dimensions))measures.push(`${num(data.tokensPerImage)} × ${num(data.dimensions)}`);
+      if(Number.isFinite(data.elapsedMs))measures.push(`${num(Math.round(data.elapsedMs))} ${t('ms','мс')}`);
+      return measures.filter(Boolean).join(' · ');
+    }
+    const fields=model.inputFields().filter(isVisionField);
+    const values=model.namedQuery();
+    const filled=fields.filter(name=>Number.isFinite(values?.[name])&&Math.abs(values[name])<=1).length;
+    return `${t('CLS input fields','Входные поля CLS')} · ${filled} / ${fields.length}`;
+  }
+  function namedInputs(model,fields,example,vision=false){
     const values=model.namedQuery?.()??null;
     const extra=Object.keys(values||{}).filter(name=>name!=='text'&&!fields.includes(name)).length;
+    const grid=names=>`<div class="named-input-grid" role="group" aria-label="${t('Named numerical inputs','Именованные числовые входы')}">
+        ${names.map(name=>field(name,`<input type="number" min="-1" max="1" step="any" required data-named-input="${esc(name)}" value="${Number.isFinite(values?.[name])?esc(values[name]):''}" ${values?'':'disabled'}/>`)).join('')}
+      </div>`;
+    const visualFields=vision?fields.filter(isVisionField):[];
+    const ordinaryFields=vision?fields.filter(name=>!isVisionField(name)):fields;
     return `<div class="named-inputs">
       <div class="row between"><strong>${t('Numerical inputs','Числовые входы')}</strong><small>${t('Range −1 to 1','Диапазон от −1 до 1')}</small></div>
-      <div class="named-input-grid" role="group" aria-label="${t('Named numerical inputs','Именованные числовые входы')}">
-        ${fields.map(name=>field(name,`<input type="number" min="-1" max="1" step="any" required data-named-input="${esc(name)}" value="${Number.isFinite(values?.[name])?esc(values[name]):''}" ${values?'':'disabled'}/>`)).join('')}
-      </div>
+      ${ordinaryFields.length?grid(ordinaryFields):''}
+      ${visualFields.length?`<details id="visualFeatures"><summary>${t('CLS input details','Компоненты входного вектора CLS')} · ${num(visualFields.length)}</summary>${grid(visualFields)}</details>`:''}
+      ${vision?field(t('Optional text','Необязательный текст'),`<input type="text" data-named-text value="${typeof values?.text==='string'?esc(values.text):''}" ${values?'':'disabled'}/>`):''}
       <small class="named-warning" data-named-warning ${values?'hidden':''} role="status">${t('Correct the advanced JSON or use the example.','Исправьте JSON в дополнительных настройках или подставьте пример.')}</small>
       ${example?button('inputExample',t('Use example input','Подставить пример'),'','ghost'):''}
       <details id="queryAdvanced" ${values?'':'open'}><summary>${t('Advanced input · JSON','Дополнительный ввод · JSON')}</summary>
         <div class="named-advanced">
-          ${field(t('Optional text','Необязательный текст'),`<input type="text" data-named-text value="${typeof values?.text==='string'?esc(values.text):''}" ${values?'':'disabled'}/>`)}
+          ${vision?'':field(t('Optional text','Необязательный текст'),`<input type="text" data-named-text value="${typeof values?.text==='string'?esc(values.text):''}" ${values?'':'disabled'}/>`)}
           ${field(t('Raw JSON','Исходный JSON'),`<textarea id="query" rows="4" maxlength="16384" spellcheck="false">${esc(model.text)}</textarea>`)}
           <small data-named-extra ${extra?'':'hidden'}>${t('Additional fields are preserved in JSON.','Дополнительные поля сохраняются в JSON.')}</small>
         </div></details>
@@ -283,18 +320,25 @@ export function createViews({t, icon, button, mini, opt, field, num, bytes, pct,
     const flow=!chatMode&&Boolean(model.isFlowTarget?.());
     const graphFlow=Boolean(model.isFlowTarget?.('graph'));
     const fields=model.inputFields?.()||[];
-    const example=flow?model.inputExample?.():'';
+    const vision=!chatMode&&Boolean(model.visionExpert?.());
+    const rawExample=flow?model.inputExample?.():'';
+    const example=vision&&rawExample==='{}'?'':rawExample;
     const classic=list.filter(e=>!['signal','signal-classifier','reply'].includes(e.kind));
     const legacyDemo=!graphFlow&&classic.some(e=>e.labels?.join(',')==='Billing,Delivery,Returns');
     const flowDemo=graphFlow&&['network','text-flow'].includes(project?.demoScenario);
     const single=list.find(e=>String(e.id)===target);
-    const visual=single&&['self-images','self-frames','self-video','image-classes'].includes(single.learning?.source);
+    const visual=single&&!vision&&!isVisionSource(single.learning?.source)&&isImageSource(single.learning?.source);
+    const visionReady=model.state?.visionReady===true;
     const systems=(project?opt('graph',t('Current graph','Текущий граф'),target==='graph'):'')+list.map(e=>opt(e.id,e.name,String(e.id)===target)).join('')+(legacyDemo?opt('reply',t('Help desk chat · demo','Чат поддержки · демо'),replyMode):'')+(worker.ready?opt('chat',t('Local chat','Локальный чат'),target==='chat'):'');
     return `<div class="page play"><section class="stack">
       ${field(t('System','Система'),`<select id="system">${systems}</select>`)}
       ${replyMode?`<p>${t('The graph chooses the topic. A small offline model generates one support tip per message. It has no access to orders.','Граф выбирает тему. Небольшая локальная сеть формирует одну подсказку на каждое сообщение. Доступа к заказам нет.')}</p>`:chatMode?`<p>${t('Generation uses one local language model. Multiple choice uses the fixed six-model worker.','Текст генерирует одна локальная языковая модель. Для выбора ответа используется отдельная группа из шести моделей.')}</p>`:''}
+      ${!chatMode?`<details class="group stack" ${vision?'open':''}><summary>${t('DeiT Tiny visual encoder','Визуальный энкодер DeiT Tiny')}</summary>${visionControls(model)}
+        <small>${t('Local CPU encoder · 196 patch tokens and a 192-dimensional CLS embedding.','Локальный энкодер на CPU · 196 токенов фрагментов и 192 компоненты вектора CLS.')}</small>
+        <div class="row wrap">${vision?button('imageInput',t('Load image','Загрузить изображение'),'open','ghost',visionReady?'':'disabled'):''}${button('exportVisionTokens',t('Export all visual tokens','Экспортировать все визуальные токены'),'up','ghost',visionReady?'':'disabled')}</div>
+        ${vision?`<small data-vision-status class="break">${esc(visionStatus(model))}</small>`:''}</details>`:''}
       ${visual?`<div class="row wrap">${button('imageInput',t('Load image','Загрузить изображение'),'open','ghost')}<small>${single.learning.source==='image-classes'?t('4×4 RGB averages','Средние RGB в сетке 4×4'):t('Center RGB neighborhood','Окрестность центрального пикселя')}</small></div>`:''}
-      ${flow&&fields.length?(visual?`<details id="visualFeatures"><summary>${t('Numerical image features','Числовые признаки изображения')} · ${fields.length}</summary>${namedInputs(model,fields,example)}</details>`:namedInputs(model,fields,example)):field(chatMode?t('Message','Сообщение'):flow?t('Text or named JSON input','Текст или именованный JSON-ввод'):t('Text to classify','Текст для классификации'),`<textarea id="query" rows="4" maxlength="${chatMode?4000:flow?16384:8192}" placeholder="${t('Type a message…','Введите сообщение…')}">${esc(chatMode?'':text)}</textarea>`)}
+      ${flow&&fields.length?(visual?`<details id="visualFeatures"><summary>${t('Numerical image features','Числовые признаки изображения')} · ${fields.length}</summary>${namedInputs(model,fields,example)}</details>`:namedInputs(model,fields,example,vision)):field(chatMode?t('Message','Сообщение'):flow?t('Text or named JSON input','Текст или именованный JSON-ввод'):t('Text to classify','Текст для классификации'),`<textarea id="query" rows="4" maxlength="${chatMode?4000:flow?16384:8192}" placeholder="${t('Type a message…','Введите сообщение…')}">${esc(chatMode?'':text)}</textarea>`)}
       ${flow&&!fields.length?`<div class="flow-input-help"><small>${t('Enter text or a JSON object with text and numerical fields.','Введите текст или объект JSON с текстом и числовыми полями.')}</small>${example?button('inputExample',t('Use example input','Подставить пример'),'','ghost'):''}</div>`:''}
       ${replyMode?'':chatMode?`<details><summary>${t('Multiple choice','Варианты ответа')}</summary>${field(t('One option per line (2–5)','По одному варианту в строке (2–5)'),'<textarea id="choices"></textarea>')}</details>`:target==='graph'&&!flow&&classic.length?field(t('Compare with','Сравнить с'),`<select id="compare">${opt('',t('No comparison','Без сравнения'),!compare)}${classic.map(e=>opt(e.id,e.name,compare===String(e.id))).join('')}</select>`):''}
       <div class="row between">${button('run',chatMode?t('Send','Отправить'):t('Run test','Запустить тест'),'play','primary','title="Ctrl+Enter"')}${chatMode?button('clearChat',t('Clear','Очистить'),'','ghost'):button('go-builder',t('View graph','К графу'),'builder','ghost')}</div>
@@ -307,5 +351,5 @@ export function createViews({t, icon, button, mini, opt, field, num, bytes, pct,
       </div>`;
   }
 
-  return {home, experts, settings, resultPanel, playground, architectureFamily, activationName, architectureDescription, architectureLayers, resourceEstimate, trainingDeviceName, trainingHint, trainingPicker, trainingInfo, trainingSummary, learningMetrics, learningHistory};
+  return {home, experts, settings, resultPanel, playground, architectureFamily, activationName, architectureDescription, architectureLayers, resourceEstimate, trainingDeviceName, trainingHint, trainingPicker, trainingInfo, trainingSummary, learningMetrics, learningHistory, visionControls, visionStatus};
 }

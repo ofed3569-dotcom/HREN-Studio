@@ -91,6 +91,17 @@ export function feedbackDraft(expert, text, label) {
 const TRAINING_COMMANDS = new Set(['add', 'train', 'resume', 'trainMixture', 'trainGoal']);
 const TRAINING_DEVICES = new Set(['auto', 'cpu', 'gpu']);
 
+export const VISION_FIELDS = Object.freeze(Array.from({length:192},(_,i)=>`deit_${String(i).padStart(3,'0')}`));
+const VISION_FIELD_SET = new Set(VISION_FIELDS);
+export const isVisionField = name => VISION_FIELD_SET.has(name);
+export const isVisionSource = source => ['deit-classes','deit-images','deit-frames','deit-video'].includes(source);
+export const isImageSource = source => isVisionSource(source) || ['self-images','self-frames','self-video','image-classes'].includes(source);
+export const hasVisionFields = fields => Array.isArray(fields) && fields.length===VISION_FIELDS.length &&
+  new Set(fields).size===VISION_FIELDS.length && fields.every(isVisionField);
+
+function queryWithText(text) {
+  return parseNamedQuery(text) ?? (text.trimStart().startsWith('{')?null:{text});
+}
 
 // JSON.parse accepts duplicate keys, but the flow engine rejects ambiguous
 // channels. Refuse to rewrite such a draft from the numerical form.
@@ -143,7 +154,8 @@ export function trainingPosition(progress) {
 }
 
 export class StudioViewModel {
-  state = {recent: []};
+  state = {recent: [], visionReady:false};
+  visionInput = null;
   project = null;
   dirty = false;
   hw = {};
@@ -162,6 +174,7 @@ export class StudioViewModel {
   #request;
   #pending = false;
   #training = null;
+  #visual = null;
   #trainingPreference;
   #flowTools;
   #estimateRevision = 0;
@@ -207,6 +220,20 @@ export class StudioViewModel {
     return this.#flowTools.isNumericExpert(expert) ? expert.inputs || [] : [];
   }
 
+  visionExpert(target = this.target) {
+    if (!this.project) return null;
+    const matching = expert => expert?.epochs>0 && ['signal','signal-classifier'].includes(expert.kind) && hasVisionFields(expert.inputs);
+    if (target !== 'graph') return this.project.experts.find(e=>String(e.id)===target && matching(e)) ?? null;
+    const {graph,experts}=this.project;
+    const input=graph.nodes.find(n=>n.kind==='input');
+    if (!input || !this.inputFields(target).some(isVisionField)) return null;
+    return graph.edges.filter(edge=>edge.from===input.id)
+      .map(edge=>graph.nodes.find(node=>node.id===edge.to))
+      .filter(node=>node?.kind==='expert')
+      .map(node=>experts.find(e=>e.id===node.expert))
+      .find(matching) ?? null;
+  }
+
   inputExample(target = this.target) {
     if (!this.isFlowTarget(target)) return '';
     const fields = this.inputFields(target);
@@ -216,7 +243,9 @@ export class StudioViewModel {
     if (typeof known === 'string') {
       try { known = JSON.parse(known); } catch { known = null; }
     }
-    const values = Object.fromEntries(fields.map(name => [name, Number.isFinite(known?.[name]) ? known[name] : 0.5]));
+    const vision=Boolean(this.visionExpert(target));
+    const values = Object.fromEntries(fields.filter(name=>!vision||!isVisionField(name)||Number.isFinite(known?.[name]))
+      .map(name => [name, Number.isFinite(known?.[name]) ? known[name] : 0.5]));
     if (typeof known?.text === 'string') values.text = known.text;
     return JSON.stringify(values);
   }
@@ -328,7 +357,8 @@ export class StudioViewModel {
 
   #adopt(state, dirty) {
     this.invalidateEstimate();
-    this.state = state;
+    this.state = {...state,visionReady:state.visionReady??this.state.visionReady};
+    this.visionInput = null;
     this.project = state.project;
     this.dirty = dirty;
     this.active = [];
@@ -370,7 +400,7 @@ export class StudioViewModel {
       const snapshot = structuredClone(this.project.graph);
       const saved = await this.#request('save', {graph: snapshot, copy});
       if (saved) {
-        this.state = saved;
+        this.state = {...saved,visionReady:saved.visionReady??this.state.visionReady};
         this.dirty = JSON.stringify(this.project.graph) !== JSON.stringify(snapshot);
       }
       return saved;
@@ -415,12 +445,12 @@ export class StudioViewModel {
   }
 
   async stopTraining() {
-    const job = this.#training;
+    const job = this.#visual ?? this.#training;
     if (!job || job.stopping) return false;
     job.stopping = true;
     try {
       await this.#request('stop');
-      return job === this.#training;
+      return job === (this.#visual ?? this.#training);
     } catch (error) {
       job.stopping = false;
       throw error;
@@ -453,38 +483,67 @@ export class StudioViewModel {
     });
   }
 
-  async loadImages(draft, source, seed=draft.seed??42) {
+  async installVision(download) {
     return this.#exclusive(async()=>{
-      const file=await this.#request('loadImages',{kind:draft.kind,source,seed});
-      if(!file)return false;
-      draft.source=source;
-      draft.csv=file;
-      draft.seed=seed;
-      this.invalidateEstimate();
-      return true;
+      const result=await this.#request('installVision',{download});
+      if(result?.ready===true) this.state.visionReady=true;
+      return result;
     });
   }
 
-  async loadVideo(draft, seed=draft.seed??42) {
+  async #selectVisualData(draft,source,seed,command,payload) {
     return this.#exclusive(async()=>{
-      const file=await this.#request('loadVideo',{kind:draft.kind,seed});
-      if(!file)return false;
-      draft.source='self-video';
-      draft.csv=file;
-      draft.seed=seed;
-      this.invalidateEstimate();
-      return true;
+      if (isVisionSource(source) && !this.state.visionReady) throw new RangeError('vision_unavailable');
+      this.#visual={stopping:false};
+      try {
+        const file=await this.#request(command,payload);
+        if(!file)return false;
+        draft.source=source;
+        draft.csv=file;
+        draft.seed=seed;
+        this.invalidateEstimate();
+        return true;
+      } finally {
+        this.#visual=null;
+      }
     });
+  }
+
+  async loadImages(draft, source, seed=draft.seed??42) {
+    return this.#selectVisualData(draft,source,seed,'loadImages',{kind:draft.kind,source,seed});
+  }
+
+  async loadVideo(draft, seed=draft.seed??42, source='self-video') {
+    const payload={kind:draft.kind,seed};
+    if(isVisionSource(source)) payload.source=source;
+    return this.#selectVisualData(draft,source,seed,'loadVideo',payload);
   }
 
   async chooseImage() {
     return this.#exclusive(async()=>{
-      const target=this.target;
-      const data=await this.#request('imageInput',{id:Number(target)});
-      if(!data||target!==this.target)return null;
-      this.setQuery(data.text);
+      const vision=this.visionExpert();
+      if(this.target==='graph' && !vision)return null;
+      if(vision && !this.state.visionReady) throw new RangeError('vision_unavailable');
+      const query=vision?queryWithText(this.text):null;
+      if(vision && !query) throw new RangeError('vision_input');
+      const revision=this.#revision;
+      const data=await this.#request('imageInput',{id:vision?.id??Number(this.target)});
+      if(!data||revision!==this.#revision)return null;
+      if(vision) {
+        const values=typeof data.text==='string'?parseNamedQuery(data.text):null;
+        if(!values || !VISION_FIELDS.every(name=>Number.isFinite(values[name])&&Math.abs(values[name])<=1)) throw new RangeError('vision_compute');
+        const fields=this.target==='graph'?this.inputFields().filter(isVisionField):vision.inputs;
+        for(const name of fields) query[name]=values[name];
+        this.setQuery(JSON.stringify(query));
+        this.visionInput={name:data.name,tokensPerImage:data.tokensPerImage,dimensions:data.dimensions,elapsedMs:data.elapsedMs};
+      } else this.setQuery(data.text);
       return data;
     });
+  }
+
+  async exportVisionTokens() {
+    if(!this.state.visionReady) throw new RangeError('vision_unavailable');
+    return this.#exclusive(()=>this.#request('exportVisionTokens',{}));
   }
 
   async changeVariant(name, graph) {
@@ -545,6 +604,7 @@ export class StudioViewModel {
 
   setGraph(graph) {
     this.#invalidate();
+    this.visionInput=null;
     this.replies = [];
     this.project.graph = graph;
     if (this.isFlowTarget('graph')) this.compare = '';
@@ -555,6 +615,7 @@ export class StudioViewModel {
     if (this.target !== target) {
       const wasNumeric = this.inputFields().length > 0;
       this.#invalidate();
+      this.visionInput=null;
       this.target = target;
       const fields = this.inputFields();
       if (this.isFlowTarget()) {
@@ -562,7 +623,11 @@ export class StudioViewModel {
         if (fields.length) {
           let current;
           try { current = JSON.parse(this.text); } catch { current = null; }
-          if (!current || !fields.every(name => Number.isFinite(current[name]))) this.text = this.inputExample();
+          if (this.visionExpert()) {
+            const query=queryWithText(this.text);
+            if(query)this.text=JSON.stringify({...parseNamedQuery(this.inputExample()),...query});
+          }
+          else if (!current || !fields.every(name => Number.isFinite(current[name]))) this.text = this.inputExample();
         }
       }
       if (wasNumeric && !fields.length && target !== 'chat' && target !== 'reply') {
@@ -580,7 +645,10 @@ export class StudioViewModel {
   }
 
   setQuery(text) {
-    if (this.text !== text) this.#invalidate();
+    if (this.text !== text) {
+      this.#invalidate();
+      this.visionInput=null;
+    }
     this.text = text;
   }
 

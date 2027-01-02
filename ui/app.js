@@ -1,7 +1,7 @@
 // Copyright (c) 2026 me@olegfed.ru
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-HREN-Commercial
 
-import {StudioViewModel, preset, expertDraft, feedbackDraft, ARCHITECTURE_CAPACITIES, validateArchitecture, parseLayerWidths, expertArchitecture, capacityFor, capacityLayers, trainingPosition} from './view-model.mjs';
+import {StudioViewModel, preset, expertDraft, feedbackDraft, ARCHITECTURE_CAPACITIES, validateArchitecture, parseLayerWidths, expertArchitecture, capacityFor, capacityLayers, trainingPosition, isVisionSource, isVisionField, isImageSource, hasVisionFields} from './view-model.mjs';
 import {createDesktopApi} from './desktop-api.mjs';
 import {createViews} from './views.mjs';
 import {errorMessage} from './messages.mjs';
@@ -292,12 +292,15 @@ function dataPreview(data){
   if(!data)return '';
   const rows=Array.isArray(data.preview)?data.preview.slice(0,5):[];
   const classes=Array.isArray(data.classes)?data.classes:[];
+  const vision=isVisionSource(edit.source);
   return `<div class="group stack"><strong class="break">${esc(data.name)} · ${num(data.rows)} ${t('examples','примеров')}</strong>
-    ${Number.isFinite(data.files)?`<small>${num(data.files)} ${['self-video','self-frames'].includes(edit.source)?t('frames used','кадров использовано'):t('images used','изображений использовано')}</small>`:''}
+    ${Number.isFinite(data.files)?`<small>${num(data.files)} ${['self-video','self-frames','deit-video','deit-frames'].includes(edit.source)?t('frames used','кадров использовано'):t('images used','изображений использовано')}</small>`:''}
+    ${isImageSource(edit.source)?`<small>${t('Selected data seed','Начальное число выбранной выборки')} · ${num(edit.seed)}</small>`:''}
+    ${vision&&Number.isFinite(data.tokensPerImage)&&Number.isFinite(data.dimensions)?`<small>${num(data.tokensPerImage)} ${t('patch tokens per image','токенов фрагментов на изображение')} · ${num(data.dimensions)} ${t('CLS components','компоненты CLS')}</small>`:''}
     ${classes.length?`<small class="break">${classes.slice(0,12).map(c=>esc(c.label)+' · '+num(c.count)).join('  ·  ')}${classes.length>12?' …':''}</small>`:''}
-    ${rows.length?`<details open><summary>${t('Data preview','Предпросмотр данных')}</summary><div class="data-preview">${rows.map(r=>`<div><small>${esc(String(r.text??'').slice(0,600))}</small><strong>${esc(String(r.label??'').slice(0,600))}</strong></div>`).join('')}</div></details>`:''}</div>`;
+    ${rows.length?`<details ${vision?'':'open'}><summary>${t('Data preview','Предпросмотр данных')}</summary><div class="data-preview">${rows.map(r=>`<div><small>${esc(String(r.text??'').slice(0,600))}</small><strong>${esc(String(r.label??'').slice(0,600))}</strong></div>`).join('')}</div></details>`:''}</div>`;
 }
-function wizardView(n){
+function wizardView(n,openVision=false){
   resetEstimate();step=n;
   let html='',title='';
   if(step===1){
@@ -319,11 +322,21 @@ function wizardView(n){
       edit.kind==='reply' ? [t('Text response example','Пример текстовых ответов'),t('Paired input texts and target responses.','Пары текстов и целевых ответов.'),'text,response'] :
       [t('Help desk example','Сообщения в поддержку'),t('60 messages about billing, delivery and returns.','60 обращений об оплате, доставке и возврате.'),'text,label'];
     const self=edit.source.startsWith('self-')||edit.source==='image-classes';
-    const fileButton=(source,action,label,hint)=>`<button data-action="${action}" class="${edit.source===source?'selected':''}">${icon('open')}<span class="break">${label}<small>${hint}</small></span></button>`;
+    const visualKind=['signal','signal-classifier'].includes(edit.kind);
+    const fileButton=(source,action,label,hint)=>`<button data-action="${action}" class="${edit.source===source?'selected':''}" ${isVisionSource(source)&&!vm.state.visionReady?'disabled':''}>${icon('open')}<span class="break">${label}<small>${hint}</small></span></button>`;
     html=`<div class="wizard-types">${current?.samples?`<button data-action="source-current" class="${edit.source==='current'?'selected':''}">${icon('file')}<span>${t('Current data','Текущие данные')}<small>${current.samples} ${t('examples','примеров')}${current.learning?.validationSamples?' · '+num(current.learning.validationSamples)+' '+t('validation','валидация'):''}</small></span></button>`:''}
       <button data-action="source-example" class="${edit.source==='example'?'selected':''}">${icon('play')}<span>${esc(dataHints[0])}<small>${esc(dataHints[1])}</small></span></button>
       ${fileButton('csv','csv',t('Choose CSV file','Выбрать CSV'),'UTF-8 · '+esc(dataHints[2]))}</div>
-      ${['signal','reply','signal-classifier'].includes(edit.kind)?`<details class="group stack" ${self?'open':''}><summary>${edit.kind==='signal-classifier'?t('Image data','Данные изображений'):t('Self-learning sources','Источники самообучения')}</summary><div class="wizard-types">
+      ${visualKind?field(t('Seed for the next image or video load','Начальное число для следующей выборки изображений или видео'),`<input id="visualSeed" type="number" min="0" max="4294967295" step="1" value="${edit.seed}" required>`):''}
+      ${visualKind?`<details class="group stack" ${openVision||isVisionSource(edit.source)?'open':''}><summary>${t('DeiT Tiny visual encoder','Визуальный энкодер DeiT Tiny')}</summary>${screens.visionControls(vm)}
+        <small>${t('196 patch tokens per image · 192-dimensional L2-normalized CLS input. The encoder runs on CPU. The expert trains on CPU or GPU.','196 токенов фрагментов на изображение · 192 компоненты входного вектора CLS с L2-нормировкой. Энкодер работает на CPU, эксперт обучается на CPU или GPU.')}</small>
+        <div class="wizard-types">${edit.kind==='signal-classifier'?
+          fileButton('deit-classes','loadDeit-classes',t('Class folders','Папки классов'),t('One subfolder per class. Folder names are class labels.','По подпапке на класс. Имена папок служат метками классов.')):
+          fileButton('deit-images','loadDeit-images',t('Image folder','Папка изображений'),t('Predict the original CLS embedding from a partly masked image.','Прогноз вектора CLS исходного изображения по частично закрытому изображению.'))+
+          fileButton('deit-frames','loadDeit-frames',t('Folder of video frames','Папка кадров видео'),t('Frames in filename order. Predict the next frame’s CLS embedding.','Кадры в порядке имён файлов. Прогноз вектора CLS следующего кадра.'))+
+          fileButton('deit-video','loadDeit-video',t('Local video file','Локальный видеофайл'),t('MP4, MOV, AVI · predict the next sampled frame’s CLS embedding.','MP4, MOV, AVI · прогноз вектора CLS следующего кадра выборки.'))}</div>
+        </details>`:''}
+      ${['signal','reply','signal-classifier'].includes(edit.kind)?`<details class="group stack" ${self?'open':''}><summary>${edit.kind==='signal-classifier'?t('RGB image data','Данные изображений RGB'):t('Self-learning sources','Источники самообучения')}</summary><div class="wizard-types">
         ${edit.kind==='signal'?fileButton('self-signal','csv-signal',t('CSV signal sequence','Последовательность сигналов CSV'),t('Named columns, values −1 to 1; predict the next row.','Именованные столбцы, значения от −1 до 1; прогноз следующей строки.'))+
         fileButton('self-images','loadImages-images',t('Image folder','Папка изображений'),t('PNG, JPEG, BMP · predict center RGB from its eight neighbors.','PNG, JPEG, BMP · прогноз RGB центрального пикселя по восьми соседям.'))+
         fileButton('self-frames','loadImages-frames',t('Folder of video frames','Папка кадров видео'),t('Sort frames by filename (e.g. 0001.png). Previous 3×3 RGB patch → next center pixel.','Имена кадров по порядку (например, 0001.png). Предыдущая область RGB 3×3 → центральный пиксель следующего кадра.'))+
@@ -332,10 +345,9 @@ function wizardView(n){
         fileButton('self-text','csv-text',t('Text corpus · TXT','Текстовый корпус · TXT'),t('Learns to continue text from its preceding words.','Обучение продолжению текста по предыдущим словам.'))+
         `<div class="two">${fileButton('self-vtt','csv-vtt','VTT',t('Captions','Субтитры'))}${fileButton('self-srt','csv-srt','SRT',t('Captions','Субтитры'))}</div>
         <div class="stack">${field(t('Web page or captions URL','Адрес веб-страницы или субтитров'),'<input type="url" id="sourceUrl" placeholder="https://…" maxlength="2048" required>')}${button('loadUrl',t('Load text','Загрузить текст'),'','ghost')}<small>${t('Open web text or subtitle files.','Открытый текст веб-страницы или файл субтитров.')}</small></div>`}
-        ${edit.kind!=='reply'?field(t('Image sampling seed','Начальное число для выборки изображений'),`<input id="visualSeed" type="number" min="0" max="4294967295" step="1" value="${edit.seed}" required>`):''}
         </div></details>`:''}
-      ${edit.source==='csv'||self?dataPreview(edit.csv):''}
-      ${['self-images','self-frames','self-video','image-classes'].includes(edit.source)?`<small>${t('Use several distinct images or frame pairs for a separate validation set.','Для отдельной проверочной выборки используйте несколько разных изображений или пар кадров.')}</small>`:''}
+      ${edit.source==='csv'||self||isVisionSource(edit.source)?dataPreview(edit.csv):''}
+      ${isImageSource(edit.source)?`<small>${t('Use several distinct images or frame pairs for a separate validation set.','Для отдельной проверочной выборки используйте несколько разных изображений или пар кадров.')}</small>`:''}
       <p class="small">${t('The project will include a copy of the training data.','Копия обучающих данных войдёт в файл проекта.')}</p>`;
   }else{
     title=t('Training profile','Режим обучения');
@@ -349,7 +361,7 @@ function wizardView(n){
        `<small>${t('The profile adapts the number of epochs and learning rate to this dataset.','Режим рассчитывает число эпох и скорость обучения по выборке.')}</small>`}
       ${edit.source==='current'?`<small>${t('The existing validation set is retained.','Сохраняется прежняя проверочная выборка.')}</small>`:
       field(t('Validation, % (0–40)','Валидация, % (0–40)'),`<input type="number" id="validationPercent" min="0" max="40" step="1" value="${edit.validationPercent}" required>`)}
-      <details><summary>${t('Reproducibility','Воспроизводимость')}</summary>${field(t('Random seed','Начальное число генератора'),`<input id="trainingSeed" type="number" min="0" max="4294967295" step="1" value="${edit.seed}" ${['self-images','self-frames','self-video','image-classes'].includes(edit.source)?'readonly':''} required>`)}</details>
+      <details><summary>${t('Reproducibility','Воспроизводимость')}</summary>${field(t('Random seed','Начальное число генератора'),`<input id="trainingSeed" type="number" min="0" max="4294967295" step="1" value="${edit.seed}" ${isImageSource(edit.source)?'readonly':''} required>`)}</details>
       <div class="training-device-field"><strong>${t('Training device','Устройство обучения')}</strong>${screens.trainingPicker(vm)}</div>
       <div class="resource-panel" id="architectureEstimate" aria-live="polite"></div>`;
   }
@@ -441,10 +453,14 @@ async function training(cmd,args){
   }finally{blocking=false;running=false;if(feedback){vm.selectSystem(String(args.id));go('playground')}else go(joint?'builder':'experts')}
 }
 function expertMenu(e){
-  const inputNames=e.inputs?.length?e.inputs.map(esc).join(' · '):t('Text','Текст');
-  const outputs=e.kind==='reply'?t('Generated text','Сгенерированный текст')+' · '+num(e.labels?.length||0)+' '+t('tokens','токенов'):(e.labels||[]).map(esc).join(' · ');
+  const channels=(label,names,fallback='—')=>{
+    const list=names?.map(esc).join(' · ')||fallback;
+    if((names?.length||0)<=12)return `<small>${label} · ${list}</small>`;
+    const summary=hasVisionFields(names)?t('CLS · 192 components','CLS · 192 компоненты'):num(names.length);
+    return `<details><summary>${label} · ${summary}</summary><small>${list}</small></details>`;
+  };
   modal(e.name,`<p class="break">${esc(kindName(e.kind))} · ${num(e.params)} ${t('parameters','параметров')}<br>${t('Architecture','Архитектура')} · ${esc(screens.architectureDescription(e))}<br>${t('Training examples','Примеры обучения')} · ${num(e.samples)}<br>${t('Loss','Потери')} · ${e.loss?.toFixed(6)??'—'}</p>
-    <div class="expert-channels"><small>${t('Inputs','Входы')} · ${inputNames}</small><small>${t('Outputs','Выходы')} · ${outputs}</small></div>
+    <div class="expert-channels">${channels(t('Inputs','Входы'),e.inputs,t('Text','Текст'))}${e.kind==='reply'?`<small>${t('Outputs','Выходы')} · ${t('Generated text','Сгенерированный текст')} · ${num(e.labels?.length||0)} ${t('tokens','токенов')}</small>`:channels(t('Outputs','Выходы'),e.labels)}</div>
     ${screens.learningHistory(e)}
     <div class="menuList">${button('rename-'+e.id,t('Rename','Переименовать'),'edit','ghost')}${button('duplicate-'+e.id,t('Duplicate','Дублировать'),'copy','ghost')}
     ${button('export-'+e.id,t('Export model','Экспорт модели'),'up','ghost')}${button('remove-'+e.id,t('Remove','Удалить'),'trash','ghost danger')}</div>`);
@@ -532,6 +548,8 @@ function syncNamedForm(updateValues=true){
   view.querySelector('[data-named-warning]').hidden=Boolean(values);
   const fields=new Set(inputs.map(input=>input.dataset.namedInput));
   view.querySelector('[data-named-extra]').hidden=!Object.keys(values||{}).some(name=>name!=='text'&&!fields.has(name));
+  const visualStatus=view.querySelector('[data-vision-status]');
+  if(visualStatus)visualStatus.textContent=screens.visionStatus(vm);
 }
 function updateQuery(text){
   const hadResult=Boolean(vm.output||vm.evaluation);
@@ -546,14 +564,19 @@ async function run(){
   if(namedInputs.length){
     if($('query').value!==vm.text){updateQuery($('query').value);syncNamedForm()}
     if(!vm.namedQuery()){
-      if($('visualFeatures'))$('visualFeatures').open=true;
+      if($('visualFeatures')?.contains($('query'))) $('visualFeatures').open=true;
       $('queryAdvanced').open=true;$('query').focus();
       $('playError').textContent=t('Correct the advanced JSON before testing.','Исправьте JSON перед запуском.');
       return;
     }
     const invalid=namedInputs.find(input=>!input.checkValidity());
     if(invalid){
-      if($('visualFeatures'))$('visualFeatures').open=true;
+      if(vm.visionExpert()&&isVisionField(invalid.dataset.namedInput)&&$('visualFeatures')&&!$('visualFeatures').open){
+        $('playError').textContent=t('Load an image or fill in the CLS input fields.','Загрузите изображение или заполните входные поля CLS.');
+        const trigger=view.querySelector('[data-action=imageInput]:not(:disabled)');
+        (trigger||$('visualFeatures').querySelector('summary')).focus();return;
+      }
+      if($('visualFeatures')?.contains(invalid)) $('visualFeatures').open=true;
       $('playError').textContent=t('Enter a number from −1 to 1 for each input.','Введите число от −1 до 1 для каждого входа.');
       invalid.focus();invalid.reportValidity();return;
     }
@@ -591,7 +614,7 @@ async function about(){
   const [rights,license,notices]=await readNotices();
   if(page!=='settings'||dialog.open)return;
   modal(t('About HREN Studio','О HREN Studio'),`<div class="about stack">
-    <p>Hierarchical Recurrent Expert Network<br>0.4.0 · Public Alpha</p>
+    <p>Hierarchical Recurrent Expert Network<br>0.5.0 · Public Alpha</p>
     <p class="credit">${esc(rights.split('\n')[0])}</p>
     <strong class="terms">${t('GPLv3 + Commercial License','GPLv3 + коммерческая лицензия')}</strong>
     <p>${t('GNU GPLv3 allows commercial use and redistribution under its terms, without royalties. No warranty is provided to the extent permitted by law.','На условиях GNU GPLv3 программу можно распространять и использовать в бизнесе без отчислений. В пределах, разрешённых законом, программа предоставляется без гарантий.')}</p>
@@ -601,6 +624,30 @@ async function about(){
   </div>`);
   $('licenseText').textContent=license;
   $('thirdPartyText').textContent=notices;
+}
+async function visualTask(title,description,operation,{wizard=false,cancelable=false,openVision=false,installing=false}={}){
+  const started=performance.now(),seed=$('visualSeed')?.value;
+  blocking=true;view.inert=true;
+  modal(title,`<p>${description}</p><progress></progress><small id="visualElapsed" role="status"></small>`,
+    cancelable?button('stop',t('Cancel preparation','Отменить подготовку'),'','ghost'):'');
+  const update=()=>{$('visualElapsed').textContent=t('Elapsed time','Прошло времени')+' · '+Math.floor((performance.now()-started)/1000)+' '+t('s','с')};
+  update();
+  const timer=setInterval(update,500);
+  try{
+    return await operation();
+  }catch(error){
+    const msg=error instanceof RangeError?message(error.message):error.message;
+    if(msg===message('vision_unavailable')||(!installing&&msg===message('vision_weights')))vm.state.visionReady=false;
+    throw new Error(msg);
+  }finally{
+    clearInterval(timer);blocking=false;view.inert=false;
+    if(wizard){
+      wizardView(2,openVision);
+      if(seed!==undefined && !isImageSource(edit.source))$('visualSeed').value=seed;
+    }else{
+      closeModal();playground();
+    }
+  }
 }
 async function act(action){
   if(blocking&&action!=='stop')return;
@@ -643,11 +690,13 @@ async function act(action){
     case 'save':case 'saveAs':await save(cmd==='saveAs');break;
     case 'add':wizard();break;
     case 'kind':edit.name=$('expertName').value;if(edit.kind!==arg){edit.kind=arg;edit.csv=null;edit.source='example'}wizardView(1);break;
-    case 'source':edit.source=arg;wizardView(2);break;
+    case 'source':edit.source=arg;edit.csv=null;wizardView(2);break;
     case 'csv':{
       const draft=edit;
       const source=arg?'self-'+arg:'csv';
-      if(await vm.chooseData(draft,source)&&edit===draft&&dialog.open)wizardView(2);
+      blocking=true;
+      try{await vm.chooseData(draft,source)}
+      finally{blocking=false;if(dialog.open&&edit===draft)wizardView(2)}
       break;
     }
     case 'loadUrl':{
@@ -668,23 +717,35 @@ async function act(action){
       const draft=edit, source=arg==='classes'?'image-classes':'self-'+arg;
       const seed=$('visualSeed');
       if(!seed.checkValidity()){seed.reportValidity();return}
-      blocking=true;
-      let loaded=false;
-      try{loaded=await vm.loadImages(draft,source,Number(seed.value))}
-      finally{blocking=false}
-      if(loaded&&edit===draft&&dialog.open)wizardView(2);
+      await visualTask(t('Prepare image data','Подготовка изображений'),t('Choose a folder. Extracting RGB features…','Выберите папку. Извлечение признаков RGB…'),
+        ()=>vm.loadImages(draft,source,Number(seed.value)),{wizard:true,cancelable:true});
       break;
     }
     case 'loadVideo':{
-      const draft=edit, seed=$('visualSeed'), trigger=dialog.querySelector('[data-action=loadVideo]');
+      const draft=edit, seed=$('visualSeed');
       if(!seed.checkValidity()){seed.reportValidity();return}
-      const label=trigger.innerHTML;
-      trigger.disabled=true;trigger.textContent=t('Decoding frames…','Декодирование кадров…');
-      blocking=true;
-      let loaded=false;
-      try{loaded=await vm.loadVideo(draft,Number(seed.value))}
-      finally{blocking=false;if(trigger.isConnected){trigger.disabled=false;trigger.innerHTML=label}}
-      if(loaded&&edit===draft&&dialog.open)wizardView(2);
+      await visualTask(t('Prepare video data','Подготовка видео'),t('Choose a video. Decode sampled frames and extract RGB features.','Выберите видео. Декодирование кадров выборки и извлечение признаков RGB.'),
+        ()=>vm.loadVideo(draft,Number(seed.value)),{wizard:true,cancelable:true});
+      break;
+    }
+    case 'installVision':{
+      const wizard=dialog.open&&step===2;
+      const download=arg==='download';
+      const result=await visualTask(t('Install DeiT Tiny weights','Установка весов DeiT Tiny'),download?
+        t('Downloading 22.9 MB from Hugging Face and checking the weights.','Скачивание 22,9 МБ с Hugging Face и проверка весов.'):
+        t('Choose the local model.safetensors file. Its weights will be checked.','Выберите локальный файл model.safetensors. Веса будут проверены.'),
+        ()=>vm.installVision(download),{wizard,openVision:true,installing:true});
+      if(result?.ready)notify(t('Visual encoder ready','Визуальный энкодер готов'));
+      break;
+    }
+    case 'loadDeit':{
+      const draft=edit,seed=$('visualSeed'),source='deit-'+arg;
+      if(!seed.checkValidity()){seed.reportValidity();return}
+      await visualTask(t('Prepare visual features','Подготовка визуальных признаков'),arg==='video'?
+        t('Choose a video. Decode sampled frames and encode them with DeiT Tiny on CPU.','Выберите видео. Декодирование кадров выборки и обработка энкодером DeiT Tiny на CPU.'):
+        t('Choose a folder. Encode the images with DeiT Tiny on CPU.','Выберите папку. Обработка изображений энкодером DeiT Tiny на CPU.'),
+        ()=>arg==='video'?vm.loadVideo(draft,Number(seed.value),source):vm.loadImages(draft,source,Number(seed.value)),
+        {wizard:true,cancelable:true,openVision:true});
       break;
     }
     case 'profile':edit.profile=arg;if(arg!=='custom')edit.config=preset(arg);wizardView(3);break;
@@ -693,15 +754,24 @@ async function act(action){
       vm.useInputExample();$('query').value=vm.text;syncNamedForm();
       $('results').innerHTML=screens.resultPanel(vm);
       $('playError').textContent='';
-      const first=view.querySelector('[data-named-input]:not(:disabled)');
-      if(first){$('queryAdvanced').open=false;first.focus()}else $('query').focus();
+      const first=[...view.querySelectorAll('[data-named-input]:not(:disabled)')].find(input=>!input.closest('details:not([open])'));
+      if(first){$('queryAdvanced').open=false;first.focus()}
+      else if(vm.visionExpert())view.querySelector('[data-action=imageInput]:not(:disabled)')?.focus();
+      else $('query').focus();
       break;
     }
     case 'imageInput':{
-      view.inert=true;blocking=true;
-      try{
-        if(await vm.chooseImage()){playground();notify(t('Image features loaded','Признаки изображения загружены'))}
-      }finally{view.inert=false;blocking=false}
+      const vision=vm.visionExpert();
+      const data=await visualTask(t('Load image','Загрузка изображения'),vision?
+        t('Choose an image. DeiT Tiny encodes it on CPU.','Выберите изображение. Энкодер DeiT Tiny работает на CPU.'):
+        t('Choose an image to extract RGB features.','Выберите изображение для извлечения признаков RGB.'),()=>vm.chooseImage());
+      if(data)notify(t('Image features loaded','Признаки изображения загружены'));
+      break;
+    }
+    case 'exportVisionTokens':{
+      const data=await visualTask(t('Export visual tokens','Экспорт визуальных токенов'),
+        t('Choose an image and a JSON file for the exported tokens.','Выберите изображение и файл JSON для экспорта токенов.'),()=>vm.exportVisionTokens());
+      if(data)notify(`${t('Visual tokens exported','Визуальные токены экспортированы')} · ${num(data.tokensPerImage)} × ${num(data.dimensions)}`);
       break;
     }
     case 'next':

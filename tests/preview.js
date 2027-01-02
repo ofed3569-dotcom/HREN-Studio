@@ -267,7 +267,17 @@ export async function runPreview({vm,view,dialog,$,act,go,save,mutate,playground
     check(vm.evaluation?.task==='reply'&&Number.isFinite(vm.evaluation.systems[0].accuracy),'Text response evaluation');
     await frame('text-flow-evaluation');
 
-    go('experts');await act('add');$('expertName').value='Sensor';await act('kind-signal');await act('next');await act('next');
+    go('experts');await act('add');$('expertName').value='Sensor';await act('kind-signal');await act('next');
+    const install=dialog.querySelector('[data-action="installVision-local"]');
+    check(install && dialog.querySelector('[data-action="installVision-download"]'),'Two explicit model installation choices');
+    const encoder=install.closest('details');
+    encoder.open=true;
+    encoder.scrollIntoView({block:'start'});
+    const sources=dialog.querySelectorAll('[data-action^="loadDeit-"]');
+    check(sources.length===3&&[...sources].every(b=>b.disabled),'No implicit weight download in visual sources');
+    await frame('vision-setup');
+    encoder.open=false;
+    await act('next');
     const capacity=$('architectureCapacity');capacity.value='custom';capacity.dispatchEvent(new Event('change',{bubbles:true}));
     const layers=$('architectureLayers');layers.value='512, 256';layers.dispatchEvent(new Event('input',{bubbles:true}));
     $('architectureActivation').value='relu';$('architectureActivation').dispatchEvent(new Event('change',{bubbles:true}));

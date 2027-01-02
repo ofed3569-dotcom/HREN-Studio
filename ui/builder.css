@@ -232,6 +232,8 @@
 .hb-detail { display: flex; justify-content: space-between; align-items: baseline; gap: 7px; padding: 5px 0; font-size: 12px; }
 .hb-detail > span { color: var(--muted); }
 .hb-detail > strong { min-width: 0; max-width: 60%; overflow-wrap: anywhere; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.hb-field-list { padding: 5px 0; font-size: 12px; overflow-wrap: anywhere; }
+.hb-field-list summary { cursor: pointer; color: var(--muted); }
 .hb-help { border-top: 1px solid var(--border); padding-top: 14px; }
 .hb-help strong { font-size: 12px; font-weight: 600; }
 .hb-help p { margin-bottom: 0; }
