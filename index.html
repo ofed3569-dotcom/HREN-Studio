@@ -32,10 +32,10 @@
 <main>
 <section class="hero">
 <div class="copy">
-<p class="label"><i></i> v0.4.0 &#160; / &#160; Public Alpha</p>
+<p class="label"><i></i> v0.5.0 &#160; / &#160; Public Alpha</p>
 <h1>Train experts.<br><em>Connect them.</em></h1>
 <p class="intro">Train independent neural networks on your own data or generate training examples from text, web pages, signals, photos and video frames. Connect the experts in a visual graph and evaluate the result on your PC.</p>
-<div class="actions"><a class="button" href="https://github.com/ofed3569-dotcom/HREN-Studio/tree/main">View source on GitHub<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 16 16 4M5 4h11v11"/></svg></a><a href="https://github.com/ofed3569-dotcom/HREN-Studio/releases/tag/v0.4.0">Download for Windows <span aria-hidden="true">↗</span></a></div>
+<div class="actions"><a class="button" href="https://github.com/ofed3569-dotcom/HREN-Studio/tree/main">View source on GitHub<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 16 16 4M5 4h11v11"/></svg></a><a href="https://github.com/ofed3569-dotcom/HREN-Studio/releases/tag/v0.5.0">Download for Windows <span aria-hidden="true">↗</span></a></div>
 </div>
 <figure>
 <video aria-label="HREN Studio walkthrough showing trained experts and graph execution." aria-describedby="steps" width="1366" height="768" controls playsinline preload="none" poster="builder.png">
@@ -50,7 +50,7 @@
 <ol id="steps"><li><span>01</span><h3>Train</h3><p>Open HREN network demo. Four experts train independently on separate synthetic datasets for heat, energy budget, cooling and assessment.</p></li>
 <li><span>02</span><h3>Connect</h3><p>Connect experts by named input and output fields. A memory node carries values into the next round for recurrent feedback.</p></li>
 <li><span>03</span><h3>Inspect</h3><p>Run the demo graph through six rounds. Inspect risk, margin and the signals passed between experts, then compare saved graph variants.</p></li></ol>
-<p class="system">Train with labelled examples or generate self-supervised targets from local texts, public web pages, subtitles, numerical sequences, images and supported video files. Review held-out validation scores after each epoch and add confirmed corrections as training examples. Visual learning uses pixel neighbourhoods and spatial colour features.</p>
+<p class="system">Train with labelled examples or generate self-supervised targets from local texts, public web pages, subtitles, numerical sequences, images and supported video files. Review held-out validation scores after each epoch and add confirmed corrections as training examples. With the optional <a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/docs/vision.md">DeiT Tiny visual tokenizer</a>, train a classifier from photo folders or predict the next frame’s features. The encoder runs locally on CPU. Experts train on CPU or GPU.</p>
 <p class="system">Choose dense or residual MLPs with up to 32 hidden layers and 33,554,432 parameters, subject to resource and file limits. Studio estimates RAM and GPU memory requirements before training. Independently trained experts can exchange named signals and text, and a bounded CPU search can optimize the graph for supplied targets.</p>
 <p class="system">In v0.4.0 a 4,096-unit regression expert reached MSE 0.00935 from an initial 0.24950 after 32 updates. A self-supervised numerical sequence reached held-out MSE 0.00770 from 0.89987 after its first epoch. These are reproducible, small synthetic experiments. <a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/docs/verification.md">Test results ↗</a></p>
 <p class="system">Runs locally on Windows 11 x64 with WebView2. Select CPU, Auto or GPU training. The hardware Direct3D 11 compute path supports compatible NVIDIA, AMD and Intel adapters. The new training flows were verified on CPU and a GTX 1050 Ti. <a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/docs/training.md">Training guide ↗</a> · <a href="https://github.com/ofed3569-dotcom/HREN-Studio/blob/main/docs/screenshots.md#version-040">Learning screenshots ↗</a></p>
