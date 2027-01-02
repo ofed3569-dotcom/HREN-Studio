@@ -9,7 +9,7 @@ use super::{
     recovery,
     request::{ExpertCommand, SessionCommand, graph, number, safe_pick, string},
     training::Training,
-    video, visual, web,
+    video, vision, visual, web,
 };
 use crate::{
     graph::Graph,
@@ -69,7 +69,7 @@ impl Session {
             .collect();
         let slots = recovery::list(&self.home);
         json!({"project":self.project.as_ref().map(Project::summary),"saved":self.file.is_some(),"recent":recent,
-        "recovery":!slots.is_empty(),"checkpoints":slots})
+        "visionReady":vision::ready(&self.home),"recovery":!slots.is_empty(),"checkpoints":slots})
     }
 
     fn check_csv(&self, project: &Project, existing: bool, v: &Value) -> Result<()> {
@@ -386,22 +386,60 @@ impl Session {
                 meta["origin"] = json!(document.origin);
                 return Ok(meta);
             }
+            SessionCommand::InstallVision => {
+                let path = match v["download"].as_bool() {
+                    Some(true) => None,
+                    Some(false) => {
+                        let Some(path) = safe_pick(files, "safetensors", false)? else {
+                            return Ok(Value::Null);
+                        };
+                        Some(path)
+                    }
+                    None => bail!("vision_install"),
+                };
+                vision::install(&self.home, path.as_deref())?;
+                return Ok(json!({"ready":true}));
+            }
+            SessionCommand::ExportVisionTokens => {
+                let Some(image) = files.choose_image() else {
+                    return Ok(Value::Null);
+                };
+                let Some(output) = safe_pick(files, "json", true)? else {
+                    return Ok(Value::Null);
+                };
+                ensure!(!output.exists(), "exists");
+                let encoder = vision::Encoder::open(&self.home)?;
+                encoder.export(&visual::decode(&image)?, &output)?;
+                let mut meta = json!({});
+                vision::describe(&mut meta);
+                return Ok(meta);
+            }
             SessionCommand::LoadImages => {
                 let kind = string(&v["kind"])?;
                 let source = string(&v["source"])?;
                 ensure!(
                     matches!(
                         (kind, source),
-                        ("signal", "self-images" | "self-frames")
-                            | ("signal-classifier", "image-classes")
+                        (
+                            "signal",
+                            "self-images" | "self-frames" | "deit-images" | "deit-frames"
+                        ) | ("signal-classifier", "image-classes" | "deit-classes")
                     ),
                     "dataset"
                 );
+                let stop = training.start_preparation();
                 let Some(folder) = files.choose_folder() else {
                     return Ok(Value::Null);
                 };
                 let seed = u64::from(number(&v["seed"])?);
-                let data = visual::load_folder(&folder, source, seed)?;
+                let encoder = vision::Encoder::for_source(&self.home, source)?;
+                let data = match visual::load_folder(&folder, source, seed, encoder.as_ref(), stop)
+                {
+                    Err(_) if stop.load(std::sync::atomic::Ordering::Acquire) => {
+                        return Ok(Value::Null);
+                    }
+                    result => result?,
+                };
                 let count = data.files;
                 let mut meta = self.select_data(
                     SelectedData {
@@ -413,26 +451,45 @@ impl Session {
                     &folder.file_name().unwrap_or_default().to_string_lossy(),
                 );
                 meta["files"] = json!(count);
+                if encoder.is_some() {
+                    vision::describe(&mut meta);
+                }
                 return Ok(meta);
             }
             SessionCommand::LoadVideo => {
                 ensure!(v["kind"] == "signal", "dataset");
+                let source = if v["source"].is_null() {
+                    "self-video"
+                } else {
+                    string(&v["source"])?
+                };
+                ensure!(matches!(source, "self-video" | "deit-video"), "dataset");
+                let stop = training.start_preparation();
                 let Some(path) = files.choose_video() else {
                     return Ok(Value::Null);
                 };
                 let seed = u64::from(number(&v["seed"])?);
-                let data = video::load_video(&path, seed)?;
+                let encoder = vision::Encoder::for_source(&self.home, source)?;
+                let data = match video::load_video(&path, seed, encoder.as_ref(), stop) {
+                    Err(_) if stop.load(std::sync::atomic::Ordering::Acquire) => {
+                        return Ok(Value::Null);
+                    }
+                    result => result?,
+                };
                 let count = data.files;
                 let mut meta = self.select_data(
                     SelectedData {
                         kind: "signal".into(),
-                        source: "self-video".into(),
+                        source: source.into(),
                         rows: data.rows,
                         groups: data.groups,
                     },
                     &path.file_name().unwrap_or_default().to_string_lossy(),
                 );
                 meta["files"] = json!(count);
+                if encoder.is_some() {
+                    vision::describe(&mut meta);
+                }
                 return Ok(meta);
             }
             SessionCommand::ImageInput => {
@@ -443,7 +500,9 @@ impl Session {
                     .as_ref()
                     .map(|state| state.source.as_str())
                     .unwrap_or_default();
-                let mode = if matches!(
+                let mode = if vision::matches_input(expert.model.input_names()) {
+                    "deit-classes"
+                } else if matches!(
                     source,
                     "self-images" | "self-frames" | "self-video" | "image-classes"
                 ) {
@@ -478,11 +537,16 @@ impl Session {
                 let Some(path) = files.choose_image() else {
                     return Ok(Value::Null);
                 };
-                let input = visual::image_input(&path, mode)?;
+                let start = std::time::Instant::now();
+                let encoder = vision::Encoder::for_source(&self.home, mode)?;
+                let input = visual::image_input(&path, mode, encoder.as_ref())?;
                 expert.model.input_fingerprint(&input)?;
-                return Ok(
-                    json!({"text":input,"name":path.file_name().unwrap_or_default().to_string_lossy()}),
-                );
+                let mut reply = json!({"text":input,"name":path.file_name().unwrap_or_default().to_string_lossy()});
+                if encoder.is_some() {
+                    vision::describe(&mut reply);
+                    reply["elapsedMs"] = json!(start.elapsed().as_secs_f64() * 1000.);
+                }
+                return Ok(reply);
             }
             SessionCommand::Estimate => {
                 let p = self.project.as_ref().context("project")?;

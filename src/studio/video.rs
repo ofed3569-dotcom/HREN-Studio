@@ -1,10 +1,13 @@
 // Copyright (c) 2026 me@olegfed.ru
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-HREN-Commercial
 
-//! Local Media Foundation decoding for bounded, sampled RGB frame pairs.
-use super::visual::{FramePairs, Picture, VisualDataset};
+//! Local Media Foundation decoding for bounded, sampled visual frame pairs.
+use super::{
+    vision::Encoder,
+    visual::{FramePairs, Picture, VisualDataset, check_cancelled},
+};
 use anyhow::{Context, Result, ensure};
-use std::path::Path;
+use std::{path::Path, sync::atomic::AtomicBool};
 
 const TICKS_PER_SECOND: i64 = 10_000_000;
 const MAX_SECONDS: i64 = 120;
@@ -221,7 +224,12 @@ mod windows_decode {
         Picture::new(width, height, rgb).context("video_decode")
     }
 
-    pub(super) fn load(path: &Path, seed: u64) -> Result<VisualDataset> {
+    pub(super) fn load(
+        path: &Path,
+        seed: u64,
+        encoder: Option<&Encoder>,
+        stop: &AtomicBool,
+    ) -> Result<VisualDataset> {
         ensure!(
             path.extension()
                 .and_then(|ext| ext.to_str())
@@ -285,10 +293,11 @@ mod windows_decode {
         }
         let mut current = format(&reader, stream)?;
         let mut sampling = Sampling::default();
-        let mut pairs = FramePairs::new(seed);
+        let mut pairs = FramePairs::new(seed, encoder, stop);
         let mut decoded_pixels = 0u64;
         let start = Instant::now();
         for _ in 0..MAX_READS {
+            check_cancelled(stop)?;
             if start.elapsed() >= Duration::from_secs(90) || decoded_pixels >= MAX_DECODE_PIXELS {
                 break;
             }
@@ -306,6 +315,7 @@ mod windows_decode {
                 )
             }
             .context("video_decode")?;
+            check_cancelled(stop)?;
             ensure!(
                 flags & MF_SOURCE_READERF_ERROR.0 as u32 == 0,
                 "video_decode"
@@ -335,14 +345,20 @@ mod windows_decode {
     }
 }
 
-pub(super) fn load_video(path: &Path, seed: u64) -> Result<VisualDataset> {
+pub(super) fn load_video(
+    path: &Path,
+    seed: u64,
+    encoder: Option<&Encoder>,
+    stop: &AtomicBool,
+) -> Result<VisualDataset> {
+    check_cancelled(stop)?;
     #[cfg(windows)]
     {
-        windows_decode::load(path, seed)
+        windows_decode::load(path, seed, encoder, stop)
     }
     #[cfg(not(windows))]
     {
-        let _ = (path, seed);
+        let _ = (path, seed, encoder);
         anyhow::bail!("video_decode")
     }
 }
@@ -385,7 +401,8 @@ mod tests {
 
     #[test]
     fn video_pairs_share_the_visual_signal_schema() -> Result<()> {
-        let mut pairs = FramePairs::new(42);
+        let stop = AtomicBool::new(false);
+        let mut pairs = FramePairs::new(42, None, &stop);
         pairs.push(Picture::new(3, 3, [0, 255, 0].repeat(9))?)?;
         pairs.push(Picture::new(3, 3, [255, 0, 255].repeat(9))?)?;
         pairs.push(Picture::new(3, 3, [0, 0, 0].repeat(9))?)?;
@@ -399,6 +416,17 @@ mod tests {
         assert_eq!(input.len(), 27);
         assert_eq!(input["p11_g"], 1.0);
         assert_eq!(label["r"], 1.0);
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_frame_pairs_do_not_return_partial_dataset() -> Result<()> {
+        let stop = AtomicBool::new(false);
+        let mut pairs = FramePairs::new(42, None, &stop);
+        pairs.push(Picture::new(3, 3, [0, 255, 0].repeat(9))?)?;
+        pairs.push(Picture::new(3, 3, [255, 0, 255].repeat(9))?)?;
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(matches!(pairs.finish(), Err(error) if error.to_string() == "cancelled"));
         Ok(())
     }
 }

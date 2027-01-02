@@ -11,6 +11,7 @@ mod request;
 mod session;
 mod training;
 mod video;
+mod vision;
 mod visual;
 mod web;
 

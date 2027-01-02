@@ -91,6 +91,11 @@ fn quality(status: &mut Value, expert: &Expert) {
 }
 
 impl Training {
+    pub(super) fn start_preparation(&self) -> &AtomicBool {
+        self.reset();
+        &self.stop
+    }
+
     pub(super) fn reset(&self) {
         self.stop.store(false, Ordering::Release);
         *self.progress.lock().unwrap() = Value::Null;

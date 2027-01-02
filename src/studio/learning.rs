@@ -27,7 +27,15 @@ pub(super) fn selected_source(source: &str) -> bool {
         || corpus_source(source)
         || matches!(
             source,
-            "self-signal" | "self-images" | "self-frames" | "self-video" | "image-classes"
+            "self-signal"
+                | "self-images"
+                | "self-frames"
+                | "self-video"
+                | "image-classes"
+                | "deit-classes"
+                | "deit-images"
+                | "deit-frames"
+                | "deit-video"
         )
 }
 
@@ -155,7 +163,10 @@ pub(super) fn split(
         });
     }
     let history = existing.map(Expert::known_exposure).transpose()?;
-    let ordered_source = matches!(source, "self-signal" | "self-frames" | "self-video");
+    let ordered_source = matches!(
+        source,
+        "self-signal" | "self-frames" | "self-video" | "deit-frames" | "deit-video"
+    );
     let mut grouped = BTreeMap::<u64, Vec<usize>>::new();
     for (index, &key) in keys.iter().enumerate() {
         let group = if !groups.is_empty() {

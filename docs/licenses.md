@@ -1,18 +1,22 @@
 # License inventory
 
-This inventory covers the dependency versions recorded in `Cargo.lock` for HREN Studio 0.4.0. It records declared terms and the evidence checked on 30 December 2026–2 January 2027.
+This inventory covers the dependency versions recorded in `Cargo.lock` for HREN Studio 0.5.0. It records declared terms and the available license evidence for the Windows x64 GNU build.
+
+## Optional visual encoder
+
+The [DeiT Tiny model card](https://huggingface.co/timm/deit_tiny_patch16_224.fb_in1k) lists Apache-2.0 for the checkpoint. The weights and upstream implementation are absent from the source archive, portable ZIP and MSI. Studio accepts only the 22,883,348-byte `model.safetensors` at revision `80e968688553f219e4a86f940ed945a23709c16f` with SHA-256 `21d4764d94f6c3ffdb6da3581115a0a1ee2d505537d96883b540e54766407c9e`. See [the upstream file](https://huggingface.co/timm/deit_tiny_patch16_224.fb_in1k/blob/80e968688553f219e4a86f940ed945a23709c16f/model.safetensors) and [model configuration](https://huggingface.co/timm/deit_tiny_patch16_224.fb_in1k/blob/main/config.json).
 
 ## Rust dependencies
 
-The [dependency inventory](dependencies.csv) includes a row for each of the 265 registry package/version pairs in the lockfile. The application license is described below. Dependency membership was checked using both `cargo metadata` and `cargo tree` with `--locked --offline` for the `x86_64-pc-windows-gnu` target, with default features and with `preview` enabled.
+The [dependency inventory](dependencies.csv) includes a row for each of the 268 registry package/version pairs in the lockfile. The application license is described below. Dependency membership was checked using `cargo metadata` with `--locked --offline --filter-platform x86_64-pc-windows-gnu`, with default features and with `preview` enabled.
 
 | Scope | Package/version pairs |
 |---|---:|
-| Windows runtime dependency closure | 81 |
-| Windows build dependency closure, including procedural macros | 27 |
+| Windows runtime dependency closure | 92 |
+| Windows build dependency closure, including procedural macros | 28 |
 | Included in both closures | 5 |
-| Distinct Windows dependencies | 103 |
-| Other lockfile dependencies | 162 |
+| Distinct Windows dependencies | 115 |
+| Other lockfile dependencies | 153 |
 
 The optional `preview` feature changes which application code is compiled. On this target and lockfile, both the resolved package set and dependency feature sets are identical to the default configuration. Wry already depends on `webview2-com`. The inventory therefore records the runtime and build classifications for both configurations.
 
@@ -20,19 +24,21 @@ The CSV columns `windows_runtime`, `windows_build`, `preview_runtime` and `previ
 
 The `declared_license` column preserves the exact manifest license field. The `license_expression` column gives its SPDX expression, including normalization of the legacy slash-separated alternatives `MIT/Apache-2.0` and `Unlicense/MIT`. Every row has a license expression. The `source_archive` field links to the exact crate archive. Each row also includes the Cargo.lock SHA-256 checksum, the evidence type and the presence of locally collected named license or notice files.
 
-All 265 package manifests were read from crate archives whose SHA-256 digests matched Cargo.lock, including 162 dependencies outside the Windows build. The MPL-2.0 packages in the inventory are outside this Windows target. Scope should be recomputed for a different platform or feature set.
+For 0.5.0, the manifest license fields and SHA-256 digests of 139 locally available crate archives were checked against the inventory and Cargo.lock, including all 115 Windows dependencies. The remaining 129 package/version pairs are outside the Windows closure and retain the verified evidence from the prior inventory. The MPL-2.0 packages in the inventory are outside this Windows target. Scope should be recomputed for a different platform or feature set.
 
 The 0.3.0 Windows runtime additionally uses base64 0.23.1 for lossless, compact floating-point parameter arrays. This version was already present in the lockfile. Its crate archive has SHA-256 `ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5`. The two included license texts were verified directly against that archive, and the dependency inventory reflects the changed Windows runtime membership.
 
 Version 0.4.0 uses html5ever 0.40.1 and url 2.5.9 for public web-text and caption ingestion. Both versions were already in the lockfile. Fifteen additional package/version pairs are now active on Windows. The 24 named license and notice files for those packages were verified against the exact crate archives and included in the notice index. Native WinHTTP, Windows Imaging Component and Media Foundation calls use Windows system components through the existing `windows` crate.
 
+Version 0.5.0 uses libm 0.2.16, matrixmultiply 0.3.11 and sha2 0.11.3 for visual feature inference and integrity checks. The lockfile adds libm, matrixmultiply and rawpointer. Twelve additional package/version pairs are active on Windows. All 24 named license files for these packages were verified against the exact crate archives and included in the notice index. It also reproduces source-file copyright notices from libm, matrixmultiply and rawpointer, including the terms for the FreeBSD-derived routines in libm that require notices in binary distributions.
+
 ### Windows dependency declarations
 
 | License expression | Distinct package/version pairs |
 |---|---:|
-| `MIT OR Apache-2.0` | 60 |
-| `Apache-2.0 OR MIT` | 5 |
-| `MIT` | 14 |
+| `MIT OR Apache-2.0` | 69 |
+| `Apache-2.0 OR MIT` | 7 |
+| `MIT` | 15 |
 | `Apache-2.0` | 1 |
 | `Apache-2.0 AND MIT` | 1 |
 | `Unicode-3.0` | 18 |
@@ -43,7 +49,7 @@ Version 0.4.0 uses html5ever 0.40.1 and url 2.5.9 for public web-text and captio
 
 The combined expressions matter. `dpi` declares both Apache-2.0 and MIT and contains a separate `LICENSE-LIBM-MIT`. `unicode-ident` requires Unicode-3.0 in addition to the selected MIT or Apache-2.0 alternative. The ICU and related Unicode crates carry their own Unicode license texts and data notices. Tao and Wry include SPDX notice files, and Crossbeam includes a third-party license file. Preserve these upstream notices, copyright statements and applicable license terms when preparing a distributable product.
 
-The [notice index](../THIRD-PARTY-NOTICES.txt) covers all 103 Windows packages. It includes 180 named files from 100 crate archives and three mappings to the upstream MIT text for the remaining bindings. Identical texts appear once. The revisions recorded in the crates point to [webview2-com and webview2-com-sys](https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE) and [webview2-com-macros](https://github.com/wravery/webview2-rs/blob/dffa41a8a46d3f5565eefbff2de57d38d399f158/LICENSE). Both files were identical, with SHA-256 `0dcf41516e608bbcb6cdc5229feb7b86fe4a643b85e7df251133c93408fdac73`. Read these texts in Settings → About HREN Studio without a network connection.
+The [notice index](../THIRD-PARTY-NOTICES.txt) covers all 115 Windows packages. It includes 204 named files from 112 crate archives, supplementary source-file notices for three of those packages, and three mappings to the upstream MIT text for the remaining bindings. Identical texts appear once. The revisions recorded in the crates point to [webview2-com and webview2-com-sys](https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE) and [webview2-com-macros](https://github.com/wravery/webview2-rs/blob/dffa41a8a46d3f5565eefbff2de57d38d399f158/LICENSE). Both files were identical, with SHA-256 `0dcf41516e608bbcb6cdc5229feb7b86fe4a643b85e7df251133c93408fdac73`. Read these texts in Settings → About HREN Studio without a network connection.
 
 ## Microsoft WebView2 on Windows
 
@@ -64,6 +70,6 @@ The [copyright notice](../COPYRIGHT) identifies the copyright holder and the lic
 
 ### Distributing the Windows build
 
-Make `hren-studio-0.4.0-source.zip` available alongside `HREN-Studio-0.4.0-win64.zip` and `HREN-Studio-0.4.0-win64.msi` at no additional charge. Keep the corresponding source accessible while distributing the binary. Each Windows package includes [source directions](../SOURCE.txt), the copyright notice, license and [third-party notices](../THIRD-PARTY-NOTICES.txt). The source archive includes build scripts, instructions and the lockfile. See section 6(d) of the [GPL](../LICENSE).
+Make `hren-studio-0.5.0-source.zip` available alongside `HREN-Studio-0.5.0-win64.zip` and `HREN-Studio-0.5.0-win64.msi` at no additional charge. Keep the corresponding source accessible while distributing the binary. Each Windows package includes [source directions](../SOURCE.txt), the copyright notice, license and [third-party notices](../THIRD-PARTY-NOTICES.txt). The source archive includes build scripts, instructions and the lockfile. See section 6(d) of the [GPL](../LICENSE).
 
 To fetch the Windows dependency sources from the extracted source tree, run `cargo fetch --locked --target x86_64-pc-windows-gnu`. The [inventory](dependencies.csv) gives direct URLs and SHA-256 digests for individual source archives. Verify continued availability and provide a mirror if necessary. Keep separately installed runtimes and model files under their own terms.

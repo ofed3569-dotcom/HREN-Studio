@@ -1,13 +1,15 @@
 // Copyright (c) 2026 me@olegfed.ru
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-HREN-Commercial
 
-//! Deterministic RGB observations for independently trained signal experts.
+//! Deterministic RGB and DeiT observations for independently trained signal experts.
+use super::vision::Encoder;
 use crate::network::Sample;
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 const MAX_FILES: usize = 512;
@@ -24,9 +26,9 @@ pub(super) struct VisualDataset {
 }
 
 pub(super) struct Picture {
-    width: usize,
-    height: usize,
-    rgb: Vec<u8>,
+    pub(super) width: usize,
+    pub(super) height: usize,
+    pub(super) rgb: Vec<u8>,
 }
 
 impl Picture {
@@ -155,6 +157,50 @@ fn patches(
     Ok(rows)
 }
 
+pub(super) fn check_cancelled(stop: &AtomicBool) -> Result<()> {
+    ensure!(!stop.load(Ordering::Relaxed), "cancelled");
+    Ok(())
+}
+
+fn encode(
+    encoder: &Encoder,
+    picture: &Picture,
+    mask: Option<u64>,
+    stop: &AtomicBool,
+) -> Result<String> {
+    check_cancelled(stop)?;
+    let descriptor = encoder.descriptor(picture, mask)?;
+    check_cancelled(stop)?;
+    Ok(descriptor)
+}
+
+fn mask_seed(clean: &str) -> u64 {
+    // Keep masks stable across dataset groups and subsequent training sessions.
+    let hash = clean.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    });
+    mix(hash)
+}
+
+fn deit_rows(
+    encoder: &Encoder,
+    picture: &Picture,
+    future: Option<&Picture>,
+    stop: &AtomicBool,
+) -> Result<Vec<Sample>> {
+    let (text, label) = if let Some(next) = future {
+        (
+            encode(encoder, picture, None, stop)?,
+            encode(encoder, next, None, stop)?,
+        )
+    } else {
+        let label = encode(encoder, picture, None, stop)?;
+        let text = encode(encoder, picture, Some(mask_seed(&label)), stop)?;
+        (text, label)
+    };
+    Ok(vec![Sample { text, label }])
+}
+
 fn is_image(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -166,9 +212,11 @@ fn is_image(path: &Path) -> bool {
         })
 }
 
-fn image_files(path: &Path) -> Result<Vec<PathBuf>> {
+fn image_files(path: &Path, stop: &AtomicBool) -> Result<Vec<PathBuf>> {
+    check_cancelled(stop)?;
     let mut files = Vec::new();
     for entry in fs::read_dir(path).context("image_source")? {
+        check_cancelled(stop)?;
         let entry = entry.context("image_source")?;
         if entry.file_type().context("image_source")?.is_file() && is_image(&entry.path()) {
             ensure!(files.len() < MAX_FILES, "image_limit");
@@ -176,6 +224,7 @@ fn image_files(path: &Path) -> Result<Vec<PathBuf>> {
         }
     }
     files.sort();
+    check_cancelled(stop)?;
     Ok(files)
 }
 
@@ -199,7 +248,21 @@ fn add_rows(
     Ok(())
 }
 
-pub(super) fn load_folder(path: &Path, mode: &str, seed: u64) -> Result<VisualDataset> {
+pub(super) fn load_folder(
+    path: &Path,
+    mode: &str,
+    seed: u64,
+    encoder: Option<&Encoder>,
+    stop: &AtomicBool,
+) -> Result<VisualDataset> {
+    check_cancelled(stop)?;
+    let encoder = match mode {
+        "deit-classes" | "deit-images" | "deit-frames" => {
+            Some(encoder.context("vision_unavailable")?)
+        }
+        "image-classes" | "self-images" | "self-frames" => None,
+        _ => anyhow::bail!("image_source"),
+    };
     let mut dataset = VisualDataset {
         rows: vec![],
         groups: vec![],
@@ -209,16 +272,19 @@ pub(super) fn load_folder(path: &Path, mode: &str, seed: u64) -> Result<VisualDa
     let mut compressed = 0u64;
     let mut decoded_pixels = 0usize;
     let mut load = |file: &Path| -> Result<Picture> {
+        check_cancelled(stop)?;
         compressed = compressed.saturating_add(fs::metadata(file).context("image_source")?.len());
         ensure!(compressed <= 512 * 1024 * 1024, "image_limit");
         let picture = decode(file)?;
+        check_cancelled(stop)?;
         decoded_pixels = decoded_pixels.saturating_add(picture.width * picture.height);
         ensure!(decoded_pixels <= 128 * 1024 * 1024, "image_limit");
         Ok(picture)
     };
-    if mode == "image-classes" {
+    if matches!(mode, "image-classes" | "deit-classes") {
         let mut folders = Vec::new();
         for entry in fs::read_dir(path).context("image_source")? {
+            check_cancelled(stop)?;
             let entry = entry.context("image_source")?;
             if entry.file_type().context("image_source")?.is_dir() {
                 ensure!(folders.len() < 64, "image_class");
@@ -227,6 +293,7 @@ pub(super) fn load_folder(path: &Path, mode: &str, seed: u64) -> Result<VisualDa
         }
         folders.sort();
         for folder in folders {
+            check_cancelled(stop)?;
             let label = folder
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -238,15 +305,19 @@ pub(super) fn load_folder(path: &Path, mode: &str, seed: u64) -> Result<VisualDa
                     && !label.chars().any(char::is_control),
                 "image_class"
             );
-            let files = image_files(&folder)?;
+            let files = image_files(&folder, stop)?;
             for file in files {
                 ensure!(dataset.files < MAX_FILES, "image_limit");
                 let picture = load(&file)?;
                 let group = dataset.files as u32;
+                let text = match encoder {
+                    Some(encoder) => encode(encoder, &picture, None, stop)?,
+                    None => picture.descriptor()?,
+                };
                 add_rows(
                     &mut dataset,
                     vec![Sample {
-                        text: picture.descriptor()?,
+                        text,
                         label: label.to_owned(),
                     }],
                     group,
@@ -255,6 +326,7 @@ pub(super) fn load_folder(path: &Path, mode: &str, seed: u64) -> Result<VisualDa
                 dataset.files += 1;
             }
         }
+        check_cancelled(stop)?;
         ensure!(
             dataset
                 .rows
@@ -266,12 +338,8 @@ pub(super) fn load_folder(path: &Path, mode: &str, seed: u64) -> Result<VisualDa
             "image_class"
         );
     } else {
-        ensure!(
-            matches!(mode, "self-images" | "self-frames"),
-            "image_source"
-        );
-        let files = image_files(path)?;
-        let frames = mode == "self-frames";
+        let files = image_files(path, stop)?;
+        let frames = matches!(mode, "self-frames" | "deit-frames");
         ensure!(files.len() >= if frames { 2 } else { 1 }, "image_source");
         // Non-overlapping adjacent pairs keep a physical frame in a single group.
         let group_size = if frames { 2 } else { 1 };
@@ -280,38 +348,47 @@ pub(super) fn load_folder(path: &Path, mode: &str, seed: u64) -> Result<VisualDa
         for (i, pair) in files.chunks_exact(group_size).enumerate() {
             let first = load(&pair[0])?;
             let second = if frames { Some(load(&pair[1])?) } else { None };
-            let rows = patches(&first, second.as_ref(), limit, mix(seed ^ i as u64))?;
+            let rows = match encoder {
+                Some(encoder) => deit_rows(encoder, &first, second.as_ref(), stop)?,
+                None => patches(&first, second.as_ref(), limit, mix(seed ^ i as u64))?,
+            };
             add_rows(&mut dataset, rows, i as u32, &mut bytes)?;
             dataset.files += group_size;
         }
     }
+    check_cancelled(stop)?;
     ensure!(!dataset.rows.is_empty(), "image_source");
     Ok(dataset)
 }
 
 /// Prepare the same numerical input schema from a single local image.
-pub(super) fn image_input(path: &Path, mode: &str) -> Result<String> {
-    let picture = decode(path)?;
+pub(super) fn image_input(path: &Path, mode: &str, encoder: Option<&Encoder>) -> Result<String> {
     match mode {
-        "image-classes" => picture.descriptor(),
+        "deit-classes" | "deit-images" | "deit-frames" | "deit-video" => encoder
+            .context("vision_unavailable")?
+            .descriptor(&decode(path)?, None),
+        "image-classes" => decode(path)?.descriptor(),
         "self-images" | "self-frames" | "self-video" => {
+            let picture = decode(path)?;
             picture.patch_input(picture.width / 2, picture.height / 2, mode != "self-images")
         }
         _ => anyhow::bail!("image_source"),
     }
 }
 
-/// Stream non-overlapping sampled frame pairs using the same RGB features
+/// Stream non-overlapping sampled frame pairs using the same visual features
 /// and group semantics as the image-folder training source.
-pub(super) struct FramePairs {
+pub(super) struct FramePairs<'a> {
     dataset: VisualDataset,
     pending: Option<Picture>,
     bytes: usize,
     seed: u64,
+    encoder: Option<&'a Encoder>,
+    stop: &'a AtomicBool,
 }
 
-impl FramePairs {
-    pub(super) fn new(seed: u64) -> Self {
+impl<'a> FramePairs<'a> {
+    pub(super) fn new(seed: u64, encoder: Option<&'a Encoder>, stop: &'a AtomicBool) -> Self {
         Self {
             dataset: VisualDataset {
                 rows: vec![],
@@ -321,18 +398,24 @@ impl FramePairs {
             pending: None,
             bytes: 0,
             seed,
+            encoder,
+            stop,
         }
     }
 
     pub(super) fn push(&mut self, picture: Picture) -> Result<()> {
+        check_cancelled(self.stop)?;
         if let Some(previous) = self.pending.take() {
             let group = (self.dataset.files / 2) as u32;
-            let rows = patches(
-                &previous,
-                Some(&picture),
-                PATCHES,
-                mix(self.seed ^ u64::from(group)),
-            )?;
+            let rows = match self.encoder {
+                Some(encoder) => deit_rows(encoder, &previous, Some(&picture), self.stop)?,
+                None => patches(
+                    &previous,
+                    Some(&picture),
+                    PATCHES,
+                    mix(self.seed ^ u64::from(group)),
+                )?,
+            };
             add_rows(&mut self.dataset, rows, group, &mut self.bytes)?;
             self.dataset.files += 2;
         } else {
@@ -342,13 +425,14 @@ impl FramePairs {
     }
 
     pub(super) fn finish(self) -> Result<VisualDataset> {
+        check_cancelled(self.stop)?;
         ensure!(!self.dataset.rows.is_empty(), "video_source");
         Ok(self.dataset)
     }
 }
 
 #[cfg(windows)]
-fn decode(path: &Path) -> Result<Picture> {
+pub(super) fn decode(path: &Path) -> Result<Picture> {
     use std::io::Read;
     use windows::Win32::{
         Foundation::RPC_E_CHANGED_MODE,
@@ -439,7 +523,7 @@ fn decode(path: &Path) -> Result<Picture> {
 }
 
 #[cfg(not(windows))]
-fn decode(_path: &Path) -> Result<Picture> {
+pub(super) fn decode(_path: &Path) -> Result<Picture> {
     anyhow::bail!("image_decode")
 }
 
@@ -449,6 +533,26 @@ mod tests {
 
     fn solid(width: usize, height: usize, rgb: [u8; 3]) -> Picture {
         Picture::new(width, height, rgb.repeat(width * height)).unwrap()
+    }
+
+    #[test]
+    fn cancelled_folder_loading_fails_before_reading_sources() {
+        let stop = AtomicBool::new(true);
+        let result = load_folder(Path::new(""), "self-images", 42, None, &stop);
+        assert!(matches!(result, Err(error) if error.to_string() == "cancelled"));
+    }
+
+    #[test]
+    fn deit_folder_loading_requires_encoder() {
+        let stop = AtomicBool::new(false);
+        for mode in ["deit-classes", "deit-images", "deit-frames"] {
+            let result = load_folder(Path::new(""), mode, 42, None, &stop);
+            assert!(matches!(result, Err(error) if error.to_string() == "vision_unavailable"));
+        }
+        for mode in ["deit-classes", "deit-images", "deit-frames", "deit-video"] {
+            let result = image_input(Path::new(""), mode, None);
+            assert!(matches!(result, Err(error) if error.to_string() == "vision_unavailable"));
+        }
     }
 
     #[cfg(windows)]
@@ -499,7 +603,7 @@ mod tests {
         assert_eq!(image.pixel(1, 1), [0, 255, 0]);
         assert_eq!(image.pixel(2, 2), [0, 0, 255]);
         let input: BTreeMap<String, f32> =
-            serde_json::from_str(&image_input(&path, "self-images")?)?;
+            serde_json::from_str(&image_input(&path, "self-images", None)?)?;
         assert_eq!(input.len(), 24);
         Ok(())
     }

@@ -12,7 +12,7 @@ use serde::{Deserialize, Deserializer};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-pub(super) const MAX_SIGNAL_FIELDS: usize = 64;
+pub(super) const MAX_SIGNAL_FIELDS: usize = 192;
 pub(super) const MAX_REPLY_WORDS: usize = 64;
 pub(super) const EOS: &str = "<eos>";
 const LEGACY_HISTORY: usize = 3;

@@ -123,7 +123,14 @@ fn plan(
             data.push(sample);
             if !matches!(
                 origin.as_str(),
-                "self-images" | "self-frames" | "self-video" | "image-classes"
+                "self-images"
+                    | "self-frames"
+                    | "self-video"
+                    | "image-classes"
+                    | "deit-classes"
+                    | "deit-images"
+                    | "deit-frames"
+                    | "deit-video"
             ) {
                 origin = "feedback".into();
             }

@@ -69,6 +69,239 @@ fn empty_graph() -> Value {
 }
 
 #[test]
+fn numerical_vision_contract_is_bounded_and_portable() -> Result<()> {
+    let fields = |n: usize| {
+        (0..n)
+            .map(|i| (format!("deit_{i:03}"), json!(0.01)))
+            .collect::<serde_json::Map<_, _>>()
+    };
+    let data = |n: usize| {
+        let text = Value::Object(fields(n)).to_string();
+        vec![
+            hren_studio::network::Sample {
+                text: text.clone(),
+                label: text
+            };
+            2
+        ]
+    };
+    let net = hren_studio::network::Network::new("signal", &data(192), 73)?;
+    let restored: hren_studio::network::Network =
+        serde_json::from_slice(&serde_json::to_vec(&net)?)?;
+    assert_eq!(restored.input_names().len(), 192);
+    assert!(hren_studio::network::Network::new("signal", &data(193), 73).is_err());
+    Ok(())
+}
+
+#[test]
+fn visual_model_requires_explicit_install_and_verified_bytes() -> Result<()> {
+    let files = Sandbox::new();
+    let studio = Studio::new(&files.0)?;
+    let call = |cmd: &str, args: Value| studio.request(cmd, &args, &files);
+    assert_eq!(call("state", json!({}))?["visionReady"], false);
+    assert!(call("installVision", json!({})).is_err());
+    fs::write(files.file("safetensors"), b"invalid")?;
+    assert_eq!(
+        call("installVision", json!({"download":false}))
+            .unwrap_err()
+            .to_string(),
+        "vision_weights"
+    );
+    assert_eq!(
+        call(
+            "loadImages",
+            json!({"kind":"signal","source":"deit-images","seed":1})
+        )
+        .unwrap_err()
+        .to_string(),
+        "vision_unavailable"
+    );
+    assert!(
+        call(
+            "loadImages",
+            json!({"kind":"signal","source":"deit-classes","seed":1})
+        )
+        .is_err()
+    );
+    assert!(
+        call(
+            "loadVideo",
+            json!({"kind":"signal","source":"deit-images","seed":1})
+        )
+        .is_err()
+    );
+    assert_eq!(call("state", json!({}))?["visionReady"], false);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn with_tokenizer(files: &Sandbox) -> Result<Studio> {
+    let studio = Studio::new(&files.0)?;
+    fs::copy(
+        std::env::var_os("HREN_DEIT_MODEL").expect("set HREN_DEIT_MODEL"),
+        files.file("safetensors"),
+    )?;
+    let result = studio.request("installVision", &json!({"download":false}), files)?;
+    assert_eq!(result["ready"], true);
+    Ok(studio)
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "set HREN_DEIT_MODEL to the original DeiT Tiny checkpoint"]
+fn visual_tokenizer_experts_and_graph() -> Result<()> {
+    let files = Sandbox::new();
+    let device = learning_device();
+    let studio = with_tokenizer(&files)?;
+    let call = |cmd: &str, args: Value| studio.request(cmd, &args, &files);
+    call("new", json!({"name":"Local vision"}))?;
+    let mut bad = fs::read(files.file("safetensors"))?;
+    bad[100] ^= 1;
+    fs::write(files.file("safetensors"), bad)?;
+    assert!(call("installVision", json!({"download":false})).is_err());
+    assert_eq!(call("state", json!({}))?["visionReady"], true);
+
+    let folder = files.0.join("images");
+    for (class, colors) in [
+        ("warm", [[180, 10, 10], [210, 14, 24], [184, 18, 14]]),
+        ("cool", [[10, 18, 180], [14, 20, 190], [24, 18, 223]]),
+    ] {
+        fs::create_dir_all(folder.join(class))?;
+        for (i, color) in colors.iter().enumerate() {
+            bmp(&folder.join(class).join(format!("{i}.bmp")), *color)?;
+        }
+    }
+    for i in 0..8 {
+        bmp(&folder.join(format!("{i:02}.bmp")), [i * 26, 35, 180])?;
+    }
+    bmp(&files.file("bmp"), [12, 15, 200])?;
+    let exported = call("exportVisionTokens", json!({}))?;
+    assert_eq!(exported["tokensPerImage"], 196);
+    let output: Value = serde_json::from_slice(&fs::read(files.file("json"))?)?;
+    assert_eq!(output["cls"].as_array().unwrap().len(), 192);
+    let patches = output["patches"].as_array().unwrap();
+    assert_eq!(patches.len(), 196);
+    assert!(patches.iter().all(|p| p.as_array().unwrap().len() == 192));
+    assert_ne!(patches[0], patches[195]);
+    assert!(call("exportVisionTokens", json!({})).is_err());
+    for (index, (source, kind, rows)) in [
+        ("deit-classes", "signal-classifier", 6),
+        ("deit-images", "signal", 8),
+        ("deit-frames", "signal", 4),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let start = std::time::Instant::now();
+        let data = call("loadImages", json!({"kind":kind,"source":source,"seed":42}))?;
+        let prep = start.elapsed().as_secs_f64() * 1000.;
+        assert_eq!(data["rows"], rows);
+        assert_eq!(data["tokensPerImage"], 196);
+        assert_eq!(data["dimensions"], 192);
+        let settings = json!({"graph":empty_graph(),"name":source,"kind":kind,"source":source,"validationPercent":20,"seed":42,"profile":"custom","config":config(32),"device":device});
+        let estimate = call("estimate", settings.clone())?;
+        assert!(estimate["validationSamples"].as_u64().unwrap() > 0);
+        let start = std::time::Instant::now();
+        let learned = call("add", settings)?;
+        let elapsed = start.elapsed().as_secs_f64() * 1000.;
+        assert_eq!(learned["training"]["device"], device);
+        let loss = learned["training"]["trainMetrics"]["loss"]
+            .as_f64()
+            .unwrap();
+        assert!(loss.is_finite());
+        let input = call("imageInput", json!({"id":index+1}))?;
+        assert_eq!(
+            output["signal"],
+            serde_json::from_str::<Value>(input["text"].as_str().unwrap())?
+        );
+        let predicted = call("predict", json!({"single":index+1,"text":input["text"]}))?;
+        let values = &predicted["result"]["values"];
+        if index == 0 {
+            assert!(values["cool"].as_f64().unwrap() > values["warm"].as_f64().unwrap());
+        } else {
+            assert_eq!(values.as_object().unwrap().len(), 192);
+        }
+        println!(
+            "{source} {device}, {rows} rows, prepare {prep:.1} ms, train {elapsed:.1} ms, loss {loss:.8}, photo {} ms",
+            input["elapsedMs"]
+        );
+    }
+    let graph = json!({"rounds":1,"nodes":[
+        {"id":1,"kind":"input","x":0,"y":0},
+        {"id":2,"kind":"expert","expert":2,"x":200,"y":0},
+        {"id":3,"kind":"expert","expert":1,"x":400,"y":0},
+        {"id":4,"kind":"output","x":600,"y":0}],
+        "edges":[{"from":1,"to":2},{"from":2,"to":3},{"from":3,"to":4}]});
+    let text = output["signal"].to_string();
+    let composed = call("predict", json!({"graph":graph,"text":text}))?;
+    let middle = call("predict", json!({"single":2,"text":text}))?;
+    let final_result = call(
+        "predict",
+        json!({"single":1,"text":middle["result"]["values"].to_string()}),
+    )?;
+    assert_eq!(
+        composed["result"]["values"],
+        final_result["result"]["values"]
+    );
+    call("save", json!({"graph":graph}))?;
+    call("export", json!({"id":1}))?;
+    let reopened = Studio::new(&files.0)?;
+    let state = reopened.request("open", &json!({}), &files)?;
+    assert_eq!(state["visionReady"], true);
+    let reloaded = reopened.request(
+        "predict",
+        &json!({"graph":state["project"]["graph"],"text":text}),
+        &files,
+    )?;
+    assert_eq!(composed["result"]["values"], reloaded["result"]["values"]);
+    reopened.request("new", &json!({"name":"Imported"}), &files)?;
+    reopened.request("import", &json!({"graph":empty_graph()}), &files)?;
+    let legacy = reopened.request("imageInput", &json!({"id":1}), &files)?;
+    assert_eq!(legacy["text"], text);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires HREN_DEIT_MODEL and Windows Media Foundation H.264"]
+fn visual_tokenizer_local_video() -> Result<()> {
+    let device = learning_device();
+    let files = Sandbox::new();
+    let studio = with_tokenizer(&files)?;
+    fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/media/demo.mp4"),
+        files.file("mp4"),
+    )?;
+    let call = |cmd: &str, args: Value| studio.request(cmd, &args, &files);
+    call("new", json!({"name":"Next frame"}))?;
+    let meta = call(
+        "loadVideo",
+        json!({"kind":"signal","source":"deit-video","seed":42}),
+    )?;
+    assert_eq!(
+        meta["files"].as_u64().unwrap() / 2,
+        meta["rows"].as_u64().unwrap()
+    );
+    assert_eq!(meta["dimensions"], 192);
+    let state = call(
+        "add",
+        json!({"graph":empty_graph(),"name":"Next frame","kind":"signal","source":"deit-video","profile":"custom","validationPercent":20,"seed":42,"config":config(3),"device":device}),
+    )?;
+    assert_eq!(state["training"]["device"], device);
+    assert_eq!(
+        state["project"]["experts"][0]["learning"]["source"],
+        "deit-video"
+    );
+    let loss = state["training"]["trainMetrics"]["loss"].as_f64().unwrap();
+    assert!(loss.is_finite());
+    println!(
+        "video DeiT, {} frames, {} pairs, {device}, loss {loss:.8}",
+        meta["files"], meta["rows"]
+    );
+    Ok(())
+}
+
+#[test]
 fn unlabelled_series_validation_feedback_and_shared_goal() -> Result<()> {
     let device = learning_device();
     let files = Sandbox::new();

@@ -36,6 +36,8 @@ impl Files for Dialogs {
                 "txt" => "Text corpus",
                 "vtt" => "WebVTT captions",
                 "srt" => "SubRip subtitles",
+                "safetensors" => "DeiT Tiny · Safetensors",
+                "json" => "HREN Vision · JSON",
                 _ => "CSV",
             },
             &[extension],
@@ -46,6 +48,8 @@ impl Files for Dialogs {
                     "{}.{}",
                     if extension == "hren" {
                         "Project"
+                    } else if extension == "json" {
+                        "VisualTokens"
                     } else {
                         "Model"
                     },

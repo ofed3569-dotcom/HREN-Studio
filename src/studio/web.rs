@@ -610,6 +610,13 @@ fn fetch(url: Url, deadline: std::time::Instant) -> Result<Response> {
     native::fetch(url, deadline)
 }
 
+pub(super) fn vision_weights() -> Result<Vec<u8>> {
+    #[cfg(windows)]
+    return native::model();
+    #[cfg(not(windows))]
+    Err(anyhow!("vision_download"))
+}
+
 #[cfg(windows)]
 mod native {
     use super::*;
@@ -732,9 +739,10 @@ mod native {
     enum Download {
         Redirect(String),
         Content(DocumentFormat, String),
+        Model(Vec<u8>),
     }
 
-    fn request(url: &Url, deadline: Instant) -> Result<Download> {
+    fn request(url: &Url, deadline: Instant, model: bool) -> Result<Download> {
         let pinned = resolve(url, deadline)?;
         ensure!(public_ip(pinned), "web_url");
         let hostname = match url.host().ok_or_else(|| anyhow!("web_url"))? {
@@ -754,7 +762,7 @@ mod native {
         let path = utf16(&path);
         let secure = url.scheme() == "https";
         let millis = time_left(deadline)?
-            .min(Duration::from_secs(5))
+            .min(Duration::from_secs(if model { 15 } else { 5 }))
             .as_millis()
             .max(1) as i32;
         // SAFETY: Synchronous WinHTTP handles are scoped in dependency order.
@@ -819,7 +827,14 @@ mod native {
             request.option(WINHTTP_OPTION_RESOLUTION_HOSTNAME, &address)?;
         }
         time_left(deadline)?;
-        let headers="Accept: text/html, application/xhtml+xml, text/plain, text/vtt, application/x-subrip, application/srt\r\nAccept-Encoding: identity\r\n".encode_utf16().collect::<Vec<_>>();
+        let accept = if model {
+            "*/*"
+        } else {
+            "text/html, application/xhtml+xml, text/plain, text/vtt, application/x-subrip, application/srt"
+        };
+        let headers = format!("Accept: {accept}\r\nAccept-Encoding: identity\r\n")
+            .encode_utf16()
+            .collect::<Vec<_>>();
         unsafe { WinHttpSendRequest(request.0, Some(&headers), None, 0, 0, 0) }
             .map_err(|_| anyhow!("web_fetch"))?;
         time_left(deadline)?;
@@ -846,10 +861,18 @@ mod native {
             ));
         }
         ensure!(status == 200, "web_fetch");
-        let format = format_for(
-            &header(&request, WINHTTP_QUERY_CONTENT_TYPE)?.ok_or_else(|| anyhow!("web_format"))?,
-            url,
-        )?;
+        let (limit, format) = if model {
+            (super::super::vision::SIZE, None)
+        } else {
+            (
+                MAX_BYTES,
+                Some(format_for(
+                    &header(&request, WINHTTP_QUERY_CONTENT_TYPE)?
+                        .ok_or_else(|| anyhow!("web_format"))?,
+                    url,
+                )?),
+            )
+        };
         ensure!(
             header(&request, WINHTTP_QUERY_CONTENT_ENCODING)?
                 .is_none_or(|encoding| encoding.trim().eq_ignore_ascii_case("identity")),
@@ -861,7 +884,7 @@ mod native {
                     .trim()
                     .parse::<u64>()
                     .map_err(|_| anyhow!("web_format"))?
-                    <= MAX_BYTES as u64,
+                    <= limit as u64,
                 "web_limit"
             );
         }
@@ -884,20 +907,46 @@ mod native {
                 break;
             }
             ensure!(
-                read as usize <= buffer.len()
-                    && bytes.len().saturating_add(read as usize) <= MAX_BYTES,
+                read as usize <= buffer.len() && bytes.len().saturating_add(read as usize) <= limit,
                 "web_limit"
             );
             bytes.extend_from_slice(&buffer[..read as usize]);
         }
+        let Some(format) = format else {
+            return Ok(Download::Model(bytes));
+        };
         let text = String::from_utf8(bytes).map_err(|_| anyhow!("web_format"))?;
         ensure!(!text.contains('\0'), "web_format");
         Ok(Download::Content(format, text))
     }
 
+    // The binary path accepts no caller-supplied URL and is separate from
+    // ordinary public text imports. Apply the same DNS, TLS and redirect checks.
+    pub(super) fn model() -> Result<Vec<u8>> {
+        let mut url = validate_url(super::super::vision::URL)?;
+        let deadline = Instant::now() + Duration::from_secs(180);
+        for _ in 0..5 {
+            let host = url.host_str().ok_or_else(|| anyhow!("web_url"))?;
+            ensure!(
+                url.scheme() == "https"
+                    && (host == "huggingface.co"
+                        || host.ends_with(".huggingface.co")
+                        || host.ends_with(".hf.co")),
+                "web_url"
+            );
+            match request(&url, deadline, true)? {
+                Download::Model(bytes) => return Ok(bytes),
+                Download::Redirect(location) => url = follow_url(&url, &location)?,
+                Download::Content(..) => return Err(anyhow!("web_format")),
+            }
+        }
+        Err(anyhow!("web_fetch"))
+    }
+
     pub(super) fn fetch(mut url: Url, deadline: Instant) -> Result<Response> {
         for redirects in 0..=4 {
-            match request(&url, deadline)? {
+            match request(&url, deadline, false)? {
+                Download::Model(_) => return Err(anyhow!("web_format")),
                 Download::Content(format, text) => return Ok(Response { url, format, text }),
                 Download::Redirect(location) => {
                     ensure!(redirects < 4, "web_fetch");
